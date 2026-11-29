@@ -31,7 +31,8 @@
       }
     },
     "error": {
-      "cannot_connect": "Could not reach the add-on control API. Is the add-on started and the URL correct?"
+      "cannot_connect": "Could not reach the add-on control API. Is the add-on started and the URL correct?",
+      "invalid_rtsp_url": "Enter an RTSP URL with a host, starting with rtsp:// or rtsps://."
     },
     "abort": {
       "already_configured": "Already configured"

@@ -118,6 +118,15 @@ async def _discover_api(hass: HomeAssistant) -> tuple[str, dict] | None:
     return None
 
 
+def _valid_rtsp_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port
+        return parsed.scheme in {"rtsp", "rtsps"} and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
 def _schema(rtsp_default: str, api_default: str) -> vol.Schema:
     return vol.Schema(
         {
@@ -194,8 +203,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         await self.async_set_unique_id("comelit_icona_bridge")
         self._abort_if_unique_id_configured()
-        if await _probe_status(self.hass, user_input[CONF_API_URL], timeout=5) is None:
+        if not _valid_rtsp_url(user_input[CONF_RTSP_URL]):
+            errors[CONF_RTSP_URL] = "invalid_rtsp_url"
+        elif await _probe_status(self.hass, user_input[CONF_API_URL], timeout=5) is None:
             errors["base"] = "cannot_connect"
+        if errors:
             step_id = "confirm" if self._discovered else "manual"
             return self.async_show_form(
                 step_id=step_id,
