@@ -36,12 +36,13 @@ class IconaBridgeCamera(Camera):
     """Doorbell camera via local RTSP from the ICONA Bridge add-on."""
 
     _attr_has_entity_name = True
-    _attr_name = "Klingelkamera"
+    _attr_translation_key = "doorbell"
     _attr_supported_features = CameraEntityFeature.STREAM
     _attr_unique_id = "comelit_icona_bridge_klingelkamera"
 
     def __init__(self, entry: ConfigEntry) -> None:
         super().__init__()
+        self.entity_id = "camera.comelit_icona_bridge_klingelkamera"
         self._entry = entry
         self._last_image: bytes | None = None
         self._attr_device_info = {

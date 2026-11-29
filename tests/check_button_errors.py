@@ -72,7 +72,10 @@ async def check(config_dir: Path) -> None:
         )
         buttons = [
             IconaApiButton(
-                SimpleNamespace(entry_id=label, data={CONF_API_URL: url}), f"case{i}", label, path
+                SimpleNamespace(entry_id=label, data={CONF_API_URL: url}),
+                f"case{i}",
+                f"case{i}",
+                path,
             )
             for i, (label, url, path, _) in enumerate(cases)
         ]

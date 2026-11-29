@@ -37,6 +37,40 @@
       "already_configured": "Bereits konfiguriert"
     }
   },
+  "entity": {
+    "button": {
+      "start": {
+        "name": "Start Klingelvideo"
+      },
+      "stop": {
+        "name": "Stop Klingelvideo"
+      },
+      "answer": {
+        "name": "Klingel annehmen / Sprechen"
+      },
+      "door": {
+        "name": "Tür öffnen"
+      }
+    },
+    "binary_sensor": {
+      "ringing": {
+        "name": "Klingelt"
+      },
+      "connected": {
+        "name": "ICONA Verbindung"
+      }
+    },
+    "camera": {
+      "doorbell": {
+        "name": "Klingelkamera"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Klingel"
+      }
+    }
+  },
   "exceptions": {
     "request_failed": {
       "message": "ICONA-Bridge-Add-on für /{action} nicht erreichbar: {error}"
