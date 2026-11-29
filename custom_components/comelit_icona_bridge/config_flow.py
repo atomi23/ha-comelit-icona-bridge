@@ -121,6 +121,7 @@ async def _discover_api(hass: HomeAssistant) -> tuple[str, dict] | None:
 def _valid_rtsp_url(url: str) -> bool:
     try:
         parsed = urlparse(url)
+        _ = parsed.port
         return parsed.scheme in {"rtsp", "rtsps"} and bool(parsed.hostname)
     except ValueError:
         return False

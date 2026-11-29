@@ -107,7 +107,14 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
 
     async def test_manual_setup_rejects_invalid_rtsp_urls(self) -> None:
-        for url in ("not-a-url", "rtsp://", "https://localhost/intercom", "rtsp://[::1"):
+        for url in (
+            "not-a-url",
+            "rtsp://",
+            "https://localhost/intercom",
+            "rtsp://[::1",
+            "rtsp://host:abc",
+            "rtsp://host:99999",
+        ):
             with self.subTest(url=url):
                 result = await self.flow().async_step_manual(
                     {
