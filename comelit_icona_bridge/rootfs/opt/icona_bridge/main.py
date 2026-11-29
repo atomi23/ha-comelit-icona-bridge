@@ -21,6 +21,7 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from aiohttp import web
 
@@ -101,6 +102,8 @@ class IconaBridgeService:
         self.closing = False
         self._connected = False
         self.last_error: str | None = None
+        self._event_generation = uuid4().hex
+        self._event_seq = 0
         self._events: deque[dict[str, Any]] = deque(maxlen=50)
         self._recent_inbound_rings: deque[tuple[str, int]] = deque(maxlen=50)
         self._last_ring: dict[str, Any] | None = None
@@ -157,7 +160,8 @@ class IconaBridgeService:
         }
 
     def _record_event(self, event_type: str, **extra: Any) -> None:
-        evt = {"type": event_type, "ts": time.time(), **extra}
+        self._event_seq += 1
+        evt = {"type": event_type, "ts": time.time(), **extra, "seq": self._event_seq}
         self._events.append(evt)
         LOG.info("Event %s %s", event_type, extra)
 
@@ -578,7 +582,11 @@ def build_app(svc: IconaBridgeService) -> web.Application:
         return web.json_response(svc.status)
 
     async def events(_: web.Request) -> web.Response:
-        return web.json_response({"events": list(svc._events), "ringing": svc._ringing})
+        return web.json_response({
+            "generation": svc._event_generation,
+            "events": list(svc._events),
+            "ringing": svc._ringing,
+        })
 
     async def start(_: web.Request) -> web.Response:
         try:

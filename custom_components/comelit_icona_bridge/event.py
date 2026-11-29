@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 
@@ -30,25 +31,39 @@ async def async_setup_entry(
 
     session = async_get_clientsession(hass)
     api = entry.data[CONF_API_URL].rstrip("/")
-    last_seen: dict[str, float | None] = {"ts": None}
+    poll_lock = asyncio.Lock()
+    last_generation: str | None = None
+    last_seen: int | float | None = None
 
     async def _poll(_now=None) -> None:
-        try:
-            async with session.get(f"{api}/events", timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                if resp.status >= 400:
-                    return
-                payload = await resp.json()
-        except Exception:  # noqa: BLE001
+        nonlocal last_generation, last_seen
+        if poll_lock.locked():
             return
+        async with poll_lock:
+            try:
+                async with session.get(f"{api}/events", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                    if resp.status >= 400:
+                        return
+                    payload = await resp.json()
+            except Exception:  # noqa: BLE001
+                return
         events = payload.get("events") or []
-        if last_seen["ts"] is None:
-            last_seen["ts"] = max((float(evt.get("ts") or 0) for evt in events), default=0.0)
+        generation = payload.get("generation")
+        if generation is None:
+            positions = (float(evt.get("ts") or 0) for evt in events)
+        else:
+            positions = (evt["seq"] for evt in events)
+        if last_seen is None or (generation is None) != (last_generation is None):
+            last_generation = generation
+            last_seen = max(positions, default=0)
             return
-        for evt in events:
-            ts = float(evt.get("ts") or 0)
-            if ts <= last_seen["ts"]:
+        if generation != last_generation:
+            last_generation = generation
+            last_seen = 0
+        for evt, position in zip(events, positions):
+            if position <= last_seen:
                 continue
-            last_seen["ts"] = ts
+            last_seen = position
             etype = str(evt.get("type") or "unknown")
             if etype in ("ring", "missed_call", "door_opened", "answered", "video_started", "video_stopped"):
                 entity._trigger(etype, evt)
