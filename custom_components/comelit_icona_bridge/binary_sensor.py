@@ -55,9 +55,9 @@ async def async_setup_entry(
     hass.data.setdefault(DOMAIN, {})[f"{entry.entry_id}_coord"] = coordinator
     async_add_entities(
         [
-            IconaFlagSensor(coordinator, entry, "ringing", "Klingelt", BinarySensorDeviceClass.SOUND),
+            IconaFlagSensor(coordinator, entry, "ringing", "klingelt", BinarySensorDeviceClass.SOUND),
             IconaFlagSensor(
-                coordinator, entry, "connected", "ICONA Verbindung", BinarySensorDeviceClass.CONNECTIVITY
+                coordinator, entry, "connected", "icona_verbindung", BinarySensorDeviceClass.CONNECTIVITY
             ),
         ]
     )
@@ -73,12 +73,13 @@ class IconaFlagSensor(CoordinatorEntity, BinarySensorEntity):
         coordinator: DataUpdateCoordinator,
         entry: ConfigEntry,
         key: str,
-        name: str,
+        object_id: str,
         device_class: BinarySensorDeviceClass,
     ) -> None:
         super().__init__(coordinator)
         self._key = key
-        self._attr_name = name
+        self._attr_translation_key = key
+        self.entity_id = f"binary_sensor.{DOMAIN}_{object_id}"
         self._attr_unique_id = f"comelit_icona_bridge_{key}"
         self._attr_device_class = device_class
         self._attr_device_info = {

@@ -26,10 +26,10 @@ async def async_setup_entry(
     """Set up control buttons."""
     async_add_entities(
         [
-            IconaApiButton(entry, "start", "Start Klingelvideo", "start"),
-            IconaApiButton(entry, "stop", "Stop Klingelvideo", "stop"),
-            IconaApiButton(entry, "answer", "Klingel annehmen / Sprechen", "answer"),
-            IconaApiButton(entry, "door", "Tür öffnen", "door"),
+            IconaApiButton(entry, "start", "start_klingelvideo", "start"),
+            IconaApiButton(entry, "stop", "stop_klingelvideo", "stop"),
+            IconaApiButton(entry, "answer", "klingel_annehmen_sprechen", "answer"),
+            IconaApiButton(entry, "door", "tur_offnen", "door"),
         ]
     )
 
@@ -39,10 +39,12 @@ class IconaApiButton(ButtonEntity):
 
     _attr_has_entity_name = True
 
-    def __init__(self, entry: ConfigEntry, key: str, name: str, path: str) -> None:
+    def __init__(self, entry: ConfigEntry, key: str, object_id: str, path: str) -> None:
         self._entry = entry
         self._path = path
-        self._attr_name = name
+        self._attr_translation_key = key
+        # Suggest the legacy ID for new registrations so shipped YAML still works.
+        self.entity_id = f"button.{DOMAIN}_{object_id}"
         self._attr_unique_id = f"comelit_icona_bridge_{key}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},

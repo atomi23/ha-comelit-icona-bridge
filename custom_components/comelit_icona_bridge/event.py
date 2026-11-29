@@ -76,7 +76,7 @@ class IconaDoorbellEvent(EventEntity):
     """Fires when the add-on reports a doorbell / call event."""
 
     _attr_has_entity_name = True
-    _attr_name = "Klingel"
+    _attr_translation_key = "doorbell"
     _attr_event_types = [
         "ring",
         "missed_call",
@@ -88,6 +88,7 @@ class IconaDoorbellEvent(EventEntity):
     _attr_unique_id = "comelit_icona_bridge_doorbell"
 
     def __init__(self, entry: ConfigEntry) -> None:
+        self.entity_id = "event.comelit_icona_bridge_klingel"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
             "name": "Comelit ICONA Bridge",

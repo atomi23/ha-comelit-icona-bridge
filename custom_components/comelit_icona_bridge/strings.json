@@ -37,6 +37,40 @@
       "already_configured": "Already configured"
     }
   },
+  "entity": {
+    "button": {
+      "start": {
+        "name": "Start doorbell video"
+      },
+      "stop": {
+        "name": "Stop doorbell video"
+      },
+      "answer": {
+        "name": "Answer doorbell / Talk"
+      },
+      "door": {
+        "name": "Open door"
+      }
+    },
+    "binary_sensor": {
+      "ringing": {
+        "name": "Ringing"
+      },
+      "connected": {
+        "name": "ICONA connection"
+      }
+    },
+    "camera": {
+      "doorbell": {
+        "name": "Doorbell camera"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Doorbell"
+      }
+    }
+  },
   "exceptions": {
     "request_failed": {
       "message": "Could not reach the ICONA Bridge add-on for /{action}: {error}"
