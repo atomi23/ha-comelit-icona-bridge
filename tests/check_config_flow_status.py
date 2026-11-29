@@ -106,6 +106,43 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
 
+    async def test_manual_setup_rejects_invalid_rtsp_urls(self) -> None:
+        for url in ("not-a-url", "rtsp://", "https://localhost/intercom", "rtsp://[::1"):
+            with self.subTest(url=url):
+                result = await self.flow().async_step_manual(
+                    {
+                        CONF_API_URL: f"http://127.0.0.1:{self.port}/bridge",
+                        CONF_RTSP_URL: url,
+                    }
+                )
+                self.assertEqual(result["type"], FlowResultType.FORM)
+                self.assertEqual(result["step_id"], "manual")
+                self.assertEqual(result["errors"], {CONF_RTSP_URL: "invalid_rtsp_url"})
+
+    async def test_discovered_setup_allows_correcting_the_rtsp_url(self) -> None:
+        flow = self.flow()
+        with (
+            patch.object(config_flow, "DEFAULT_API_PORT", self.port),
+            patch.object(config_flow, "_candidate_hosts", return_value=["localhost"]),
+        ):
+            discovered = await flow.async_step_user()
+        self.assertEqual(discovered["step_id"], "confirm")
+
+        user_input = {
+            CONF_API_URL: f"http://localhost:{self.port}",
+            CONF_RTSP_URL: "not-a-url",
+        }
+        result = await flow.async_step_confirm(user_input)
+        self.assertEqual(result["type"], FlowResultType.FORM)
+        self.assertEqual(result["step_id"], "confirm")
+        self.assertEqual(result["errors"], {CONF_RTSP_URL: "invalid_rtsp_url"})
+        self.assertEqual(result["data_schema"]({}), user_input)
+
+        user_input[CONF_RTSP_URL] = "rtsps://localhost/intercom"
+        result = await flow.async_step_confirm(user_input)
+        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
+        self.assertEqual(result["data"], user_input)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

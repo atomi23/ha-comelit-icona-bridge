@@ -31,7 +31,8 @@
       }
     },
     "error": {
-      "cannot_connect": "Control-API des Add-ons nicht erreichbar. Läuft das Add-on und stimmt die URL?"
+      "cannot_connect": "Control-API des Add-ons nicht erreichbar. Läuft das Add-on und stimmt die URL?",
+      "invalid_rtsp_url": "Gib eine RTSP-URL mit Host ein, die mit rtsp:// oder rtsps:// beginnt."
     },
     "abort": {
       "already_configured": "Bereits konfiguriert"
