@@ -210,6 +210,7 @@ class IconaBridgeService:
     def _on_disconnect(self) -> None:
         LOG.warning("ICONA TCP dropped unexpectedly")
         self._connected = False
+        self._clear_ring(self._current_ring)
         if self._vip is not None:
             asyncio.get_running_loop().create_task(self._vip.stop())
         self._vip = None
