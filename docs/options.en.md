@@ -14,6 +14,8 @@
 | `auto_start_on_ring` | Start inbound video on ring (default true) |
 | `model` | `6741W` |
 
+The add-on options `api_port` and `rtsp_port` set the ports the bridge listens on. Change the URLs Home Assistant uses to reach the bridge separately in the companion integration: [Change bridge URLs](installation.en.md#change-bridge-urls).
+
 ### Control API
 
 - `GET /status` — connection, VIP, video, ring, media counters

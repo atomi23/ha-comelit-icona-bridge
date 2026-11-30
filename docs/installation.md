@@ -18,6 +18,17 @@ Optional: das go2rtc-Beispiel aus [`docs/go2rtc-comelit-icona.yaml`](../docs/go2
 
 Stündliches Standbild ohne dauerhaft leuchtende Außen-LEDs (PN-32): [`packages/hourly_klingel_preview.yaml`](../packages/hourly_klingel_preview.yaml) über `homeassistant.packages` **oder** die Blaupause unter [`blueprints/automation/comelit_icona_bridge/`](../blueprints/automation/comelit_icona_bridge/) installieren — siehe [`docs/hourly-preview.md`](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/hourly-preview.md). Sprechen im Browser benötigt HTTPS: [`docs/https-mic.md`](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/https-mic.md).
 
+## Bridge-URLs ändern
+
+Wenn die Bridge auf einen anderen Host umzieht oder sich ein Port ändert, musst du die Begleitintegration nicht entfernen. Öffne in Home Assistant **Einstellungen → Geräte & Dienste → Comelit ICONA Bridge Kamera** und wähle im **⋮**-Menü des vorhandenen Integrationseintrags **Neu konfigurieren**.
+
+Im Dialog **Bridge-URLs ändern** sind beide Felder mit den gespeicherten Werten vorbelegt. Ändere die benötigten Felder und bestätige:
+
+- **Control-API Basis-URL** (z. B. `http://<host>:8099`): Gib die Basis-URL ohne `/status` ein. Die Integration ruft `GET /status` auf und erwartet eine gültige Bridge-Statusantwort. Die Sprechanlage selbst muss dafür nicht verbunden sein.
+- **RTSP-URL** (z. B. `rtsp://<host>:8557/intercom`): Die URL muss mit `rtsp://` oder `rtsps://` beginnen und einen Host enthalten. Der Dialog prüft nur das URL-Format, nicht die Erreichbarkeit des Streams, und startet kein Live-Video.
+
+Bei einem Validierungsfehler bleiben die gespeicherten URLs unverändert. Nach erfolgreicher Prüfung erscheint **Bridge-URLs wurden aktualisiert.** Home Assistant lädt denselben Integrationseintrag neu; Geräte- und Entitäts-IDs bleiben erhalten.
+
 ## Status des 6741W
 
 In der Praxis mit Comelit **6741W** getestet:

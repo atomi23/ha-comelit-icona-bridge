@@ -20,6 +20,8 @@ Keine Umgehung der Cloud-Authentifizierung. Kein Frida. Kein Mitschneiden von LA
 
 3. **HACS-Begleitintegration installieren** — HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories → dieselbe GitHub-URL, Kategorie **Integration** → **Comelit ICONA Bridge Camera** herunterladen → HA neu starten → Integration hinzufügen. Die Erkennung prüft die API nur auf Port `8099`. Die vorgeschlagene RTSP-URL verwendet den erkannten Host (erkannte lokale Aliasnamen verwenden `127.0.0.1`) und den gültigen, von `/status` gemeldeten `rtsp_port` (Rückfallwert `8557`). Bei einem eigenen `api_port` beide URLs manuell eingeben.
 
+Bereits eingerichtet? [API- und RTSP-URL ändern](docs/installation.md#bridge-urls-ändern), ohne die Integration zu entfernen.
+
 ## Seitenübersicht
 
 - [Installation](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/installation.md)
