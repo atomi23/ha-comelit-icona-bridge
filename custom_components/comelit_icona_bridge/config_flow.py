@@ -208,14 +208,21 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_reconfigure(self, user_input: dict | None = None) -> FlowResult:
         """Update the bridge URLs on the existing entry."""
-        entry = self._get_reconfigure_entry()
+        entries = self.hass.config_entries
+        entry_id = self.context["entry_id"]
+        if (entry := entries.async_get_entry(entry_id)) is None:
+            raise config_entries.UnknownEntry(entry_id)
+
         errors: dict[str, str] = {}
-        if user_input is not None:
+        urls = entry.data
+        if self.cur_step is not None and user_input is not None:
             errors = await _validate_urls(self.hass, user_input)
             if not errors:
-                return self.async_update_reload_and_abort(entry, data_updates=user_input)
+                entries.async_update_entry(entry, data={**entry.data, **user_input})
+                self.hass.async_create_task(entries.async_reload(entry_id))
+                return self.async_abort(reason="reconfigure_successful")
+            urls = user_input
 
-        urls = entry.data if user_input is None else user_input
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=_schema(urls[CONF_RTSP_URL], urls[CONF_API_URL]),

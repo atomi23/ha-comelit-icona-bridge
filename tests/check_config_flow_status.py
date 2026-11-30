@@ -1,11 +1,13 @@
 """Check bridge discovery and entry validation in Home Assistant Core."""
 
 import unittest
+from inspect import signature
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from unittest.mock import patch
 
 from aiohttp import ClientSession, web
+from homeassistant import config_entries
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
     SOURCE_USER,
@@ -75,7 +77,12 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
         flow.flow_id = "test"
         return flow
 
-    async def reconfigure_flow(self) -> tuple[config_flow.ConfigFlow, ConfigEntry]:
+    async def reconfigure_flow(self) -> tuple[dict, ConfigEntry]:
+        extra = (
+            {"subentries_data": None}
+            if "subentries_data" in signature(ConfigEntry).parameters
+            else {}
+        )
         entry = ConfigEntry(
             data={
                 CONF_API_URL: "http://old-bridge:8099",
@@ -89,16 +96,22 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
             pref_disable_new_entities=None,
             pref_disable_polling=None,
             source=SOURCE_USER,
-            subentries_data=None,
             title="Comelit ICONA Bridge Camera",
             unique_id=DOMAIN,
             version=1,
+            **extra,
         )
         with patch.object(self.hass.config_entries, "async_setup"):
             await self.hass.config_entries.async_add(entry)
-        flow = self.flow()
-        flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
-        return flow, entry
+        with patch.object(
+            config_entries, "_async_get_flow_handler", return_value=config_flow.ConfigFlow
+        ):
+            result = await self.hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+                data=dict(entry.data),
+            )
+        return result, entry
 
     async def test_discovery_skips_unrelated_json_and_uses_bridge_rtsp_port(
         self,
@@ -189,9 +202,9 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"], user_input)
 
     async def test_reconfigure_prefills_and_updates_existing_entry(self) -> None:
-        flow, entry = await self.reconfigure_flow()
+        result, entry = await self.reconfigure_flow()
         entry_id = entry.entry_id
-        result = await flow.async_step_reconfigure()
+        flow_id = result["flow_id"]
         self.assertEqual(result["type"], FlowResultType.FORM)
         self.assertEqual(result["step_id"], "reconfigure")
         self.assertEqual(
@@ -204,19 +217,21 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
             CONF_API_URL: f"http://127.0.0.1:{self.port}/bridge",
             CONF_RTSP_URL: "rtsps://new-bridge/intercom",
         }
-        with patch.object(self.hass.config_entries, "async_schedule_reload") as reload:
-            result = await flow.async_step_reconfigure(urls)
+        with patch.object(self.hass.config_entries, "async_reload") as reload:
+            result = await self.hass.config_entries.flow.async_configure(flow_id, urls)
+            await self.hass.async_block_till_done()
 
         self.assertEqual(result["type"], FlowResultType.ABORT)
         self.assertEqual(result["reason"], "reconfigure_successful")
         self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [entry])
         self.assertEqual(entry.entry_id, entry_id)
         self.assertEqual(entry.data, {**urls, "other_setting": "keep"})
-        reload.assert_called_once_with(entry_id)
+        reload.assert_awaited_once_with(entry_id)
         self.assertEqual(self.requests, [("GET", "/bridge/status")])
 
     async def test_reconfigure_rejects_invalid_urls_without_updating(self) -> None:
-        flow, entry = await self.reconfigure_flow()
+        result, entry = await self.reconfigure_flow()
+        flow_id = result["flow_id"]
         original_data = dict(entry.data)
         cases = (
             (
@@ -228,10 +243,12 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
                 {"base": "cannot_connect"},
             ),
         )
-        with patch.object(self.hass.config_entries, "async_schedule_reload") as reload:
+        with patch.object(self.hass.config_entries, "async_reload") as reload:
             for urls, errors in cases:
                 with self.subTest(urls=urls):
-                    result = await flow.async_step_reconfigure(urls)
+                    result = await self.hass.config_entries.flow.async_configure(
+                        flow_id, urls
+                    )
                     self.assertEqual(result["type"], FlowResultType.FORM)
                     self.assertEqual(result["step_id"], "reconfigure")
                     self.assertEqual(result["errors"], errors)
