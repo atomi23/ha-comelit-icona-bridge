@@ -73,13 +73,13 @@ class IconaApiButton(ButtonEntity):
                 translation_placeholders={
                     "action": self._path,
                     "status": str(resp.status),
-                    "error": _error_detail(body),
+                    "error": error_detail(body),
                 },
             )
         _LOGGER.info("ICONA bridge /%s ok", self._path)
 
 
-def _error_detail(body: str) -> str:
+def error_detail(body: str) -> str:
     """Return the bridge's error message, falling back to the raw response body."""
     try:
         return str(json.loads(body)["error"])

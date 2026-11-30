@@ -11,9 +11,11 @@ from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.components.ffmpeg import async_get_image
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .button import error_detail
 from .const import CONF_API_URL, CONF_RTSP_URL, DOMAIN, MODEL
 
 _LOGGER = logging.getLogger(__name__)
@@ -97,9 +99,21 @@ class IconaBridgeCamera(Camera):
             ) as resp:
                 if resp.status >= 400:
                     body = await resp.text()
-                    _LOGGER.error("ICONA bridge /start failed: %s %s", resp.status, body[:200])
-        except Exception:  # noqa: BLE001
-            _LOGGER.exception("ICONA bridge /start request failed")
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="request_rejected",
+                        translation_placeholders={
+                            "action": "start",
+                            "status": str(resp.status),
+                            "error": error_detail(body) or resp.reason or str(resp.status),
+                        },
+                    )
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="request_failed",
+                translation_placeholders={"action": "start", "error": str(err) or type(err).__name__},
+            ) from err
 
     async def _video_active(self) -> bool:
         session = async_get_clientsession(self.hass)
