@@ -25,9 +25,8 @@ TCP interleaved RTP (RFC 2326 §10.12):
 
 Audio keepalive:
     Between calls, silent PCMA (0xD5) is sent at the correct 20 ms cadence
-    so go2rtc's WebRTC session stays alive in the browser.  Silence is
-    suppressed during live calls (_ready_event set) to avoid glitches — if
-    no real audio arrives within 20 ms, the loop iterates without sending.
+    so go2rtc's WebRTC session stays alive in the browser. Silence is sent
+    only while an audio recipient is connected and no live call is ready.
 """
 
 from __future__ import annotations
@@ -109,6 +108,16 @@ def _linear2alaw(pcm_val: int) -> int:
 _ULAW_TO_ALAW = bytes(_linear2alaw(_ulaw2linear(i)) for i in range(256))
 
 
+class _AudioQueue(asyncio.Queue[bytes]):
+    def __init__(self, maxsize: int, wakeup: asyncio.Event) -> None:
+        super().__init__(maxsize)
+        self._wakeup = wakeup
+
+    def put_nowait(self, item: bytes) -> None:
+        super().put_nowait(item)
+        self._wakeup.set()
+
+
 @dataclasses.dataclass
 class _TcpClient:
     """Per-connection state for one RTSP/TCP client."""
@@ -144,7 +153,8 @@ class LocalRtspServer:
         # Video queue carries (device_rtp_timestamp, nal_bytes) tuples so the
         # device's own 90 kHz PTS flows end-to-end instead of being fabricated.
         self.nal_queue: asyncio.Queue[tuple[int, bytes]] = asyncio.Queue(maxsize=300)
-        self.audio_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=500)
+        self._audio_wakeup = asyncio.Event()
+        self.audio_queue: asyncio.Queue[bytes] = _AudioQueue(maxsize=500, wakeup=self._audio_wakeup)
         # RTP pass-through queue: raw video RTP packets forwarded with
         # header rewrite only (no NAL reassembly / FU-A re-fragmentation).
         self.rtp_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=500)
@@ -164,6 +174,7 @@ class LocalRtspServer:
         self._udp_host: str | None = None
         self._udp_video_port: int = 0
         self._udp_audio_port: int = 0
+        self._udp_audio_client: _TcpClient | None = None
 
         # Active TCP clients — appended on PLAY, removed on disconnect
         self._active_clients: list[_TcpClient] = []
@@ -277,6 +288,7 @@ class LocalRtspServer:
         """Stop the server, feed tasks, and all client connections."""
         self._running = False
         self._active_clients.clear()
+        self._udp_audio_client = None
 
         for task in self._feed_tasks:
             if not task.done():
@@ -305,12 +317,16 @@ class LocalRtspServer:
         return len(self._active_clients)
 
     def mark_ready(self) -> None:
-        """Signal that a video session is flowing — unblocks pending PLAYs."""
-        self._ready_event.set()
+        """Signal that a video session is flowing and pause audio keepalive."""
+        if not self._ready_event.is_set():
+            self._ready_event.set()
+            self._audio_wakeup.set()
 
     def mark_not_ready(self) -> None:
-        """Signal that no session is flowing — future PLAYs will stall until ready."""
-        self._ready_event.clear()
+        """Signal that no session is flowing and allow audio keepalive."""
+        if self._ready_event.is_set():
+            self._ready_event.clear()
+            self._audio_wakeup.set()
 
     def disconnect_clients(self) -> None:
         """Close all active RTSP client connections to force immediate reconnect.
@@ -328,6 +344,7 @@ class LocalRtspServer:
             with contextlib.suppress(Exception):
                 c.writer.close()
         if clients:
+            self._audio_wakeup.set()
             _LOGGER.debug(
                 "RTSP: disconnected %d client(s) — forcing reconnect on new video session",
                 len(clients),
@@ -474,6 +491,7 @@ class LocalRtspServer:
                 elif not registered and method == "PLAY":
                     self._send(writer, cseq, extra=(f"Session: {self._session_id}\r\nRange: npt=0.000-\r\n"))
                     self._active_clients.append(client)
+                    self._audio_wakeup.set()
                     registered = True
                     _LOGGER.info(
                         "RTSP streaming → %s (video_ch=%s audio_ch=%s backchannel_ch=%s) [%d client(s) total]",
@@ -501,9 +519,8 @@ class LocalRtspServer:
         except Exception:
             _LOGGER.debug("RTSP client error", exc_info=True)
         finally:
+            self._remove_client(client)
             if registered:
-                with contextlib.suppress(ValueError):
-                    self._active_clients.remove(client)
                 _LOGGER.debug(
                     "RTSP client disconnected from %s [%d client(s) remain]",
                     client_host,
@@ -511,6 +528,13 @@ class LocalRtspServer:
                 )
             with contextlib.suppress(Exception):
                 writer.close()
+
+    def _remove_client(self, client: _TcpClient) -> None:
+        if self._udp_audio_client is client:
+            self._udp_audio_client = None
+        with contextlib.suppress(ValueError):
+            self._active_clients.remove(client)
+            self._audio_wakeup.set()
 
     async def _read_rtsp_request(
         self, reader: asyncio.StreamReader, first_byte: bytes = b"",
@@ -568,6 +592,8 @@ class LocalRtspServer:
             client_port = self._parse_client_port(transport_hdr)
             if is_audio:
                 self._udp_audio_port = client_port
+                self._udp_audio_client = client
+                self._audio_wakeup.set()
                 server_port = self._audio_server_port
             else:
                 self._udp_video_port = client_port
@@ -793,8 +819,7 @@ class LocalRtspServer:
                 dead.append(c)
 
         for c in dead:
-            with contextlib.suppress(ValueError):
-                self._active_clients.remove(c)
+            self._remove_client(c)
             with contextlib.suppress(Exception):
                 c.writer.close()
             _LOGGER.info(
@@ -976,6 +1001,13 @@ class LocalRtspServer:
                 self._last_video_rtp_ts = self._video_ts_out
                 first = False
 
+    def _needs_audio_keepalive(self) -> bool:
+        return not self._ready_event.is_set() and any(
+            not client.writer.is_closing()
+            and (client.audio_ch is not None or (self._udp_audio_port and client is self._udp_audio_client))
+            for client in self._active_clients
+        )
+
     async def _audio_feed_loop(self) -> None:
         """Broadcast G.711 PCMA to all registered clients.
 
@@ -993,10 +1025,17 @@ class LocalRtspServer:
         _silence = b"\xd5" * 160
         try:
             while self._running:
-                try:
-                    payload = await asyncio.wait_for(self.audio_queue.get(), timeout=0.020)
-                except TimeoutError:
-                    if not self._ready_event.is_set() and self._active_clients:
+                if not self.audio_queue.empty():
+                    payload = self.audio_queue.get_nowait()
+                else:
+                    self._audio_wakeup.clear()
+                    timeout = 0.020 if self._needs_audio_keepalive() else None
+                    try:
+                        async with asyncio.timeout(timeout):
+                            await self._audio_wakeup.wait()
+                    except TimeoutError:
+                        if not self.audio_queue.empty() or not self._needs_audio_keepalive():
+                            continue
                         payload = _silence
                     else:
                         continue
@@ -1109,8 +1148,7 @@ class LocalRtspServer:
                 dead.append(c)
 
         for c in dead:
-            with contextlib.suppress(ValueError):
-                self._active_clients.remove(c)
+            self._remove_client(c)
             with contextlib.suppress(Exception):
                 c.writer.close()
 
