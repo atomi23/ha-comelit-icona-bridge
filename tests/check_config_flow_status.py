@@ -2,10 +2,16 @@
 
 import unittest
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from unittest.mock import patch
 
 from aiohttp import ClientSession, web
-from homeassistant.config_entries import SOURCE_USER, ConfigEntries
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+    ConfigEntries,
+    ConfigEntry,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
@@ -36,6 +42,8 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
             "rtsp_port": 18557,
         }
         app = web.Application()
+        self.requests: list[tuple[str, str]] = []
+        app.middlewares.append(self.record_request)
         app.router.add_get("/{kind}/status", self.status)
         app.router.add_get("/status", self.status)
         runner = web.AppRunner(app)
@@ -43,6 +51,11 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runner.cleanup)
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         self.port = runner.addresses[0][1]
+
+    @web.middleware
+    async def record_request(self, request: web.Request, handler) -> web.StreamResponse:
+        self.requests.append((request.method, request.path))
+        return await handler(request)
 
     async def status(self, request: web.Request) -> web.Response:
         kind = request.match_info.get("kind", request.host.partition(":")[0])
@@ -61,6 +74,31 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
         flow.context = {"source": SOURCE_USER}
         flow.flow_id = "test"
         return flow
+
+    async def reconfigure_flow(self) -> tuple[config_flow.ConfigFlow, ConfigEntry]:
+        entry = ConfigEntry(
+            data={
+                CONF_API_URL: "http://old-bridge:8099",
+                CONF_RTSP_URL: "rtsp://old-bridge:8557/intercom",
+                "other_setting": "keep",
+            },
+            discovery_keys=MappingProxyType({}),
+            domain=DOMAIN,
+            minor_version=1,
+            options=None,
+            pref_disable_new_entities=None,
+            pref_disable_polling=None,
+            source=SOURCE_USER,
+            subentries_data=None,
+            title="Comelit ICONA Bridge Camera",
+            unique_id=DOMAIN,
+            version=1,
+        )
+        with patch.object(self.hass.config_entries, "async_setup"):
+            await self.hass.config_entries.async_add(entry)
+        flow = self.flow()
+        flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        return flow, entry
 
     async def test_discovery_skips_unrelated_json_and_uses_bridge_rtsp_port(
         self,
@@ -149,6 +187,58 @@ class BridgeStatusConfigFlowTest(unittest.IsolatedAsyncioTestCase):
         result = await flow.async_step_confirm(user_input)
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
         self.assertEqual(result["data"], user_input)
+
+    async def test_reconfigure_prefills_and_updates_existing_entry(self) -> None:
+        flow, entry = await self.reconfigure_flow()
+        entry_id = entry.entry_id
+        result = await flow.async_step_reconfigure()
+        self.assertEqual(result["type"], FlowResultType.FORM)
+        self.assertEqual(result["step_id"], "reconfigure")
+        self.assertEqual(
+            result["data_schema"]({}),
+            {key: entry.data[key] for key in (CONF_API_URL, CONF_RTSP_URL)},
+        )
+        self.assertEqual(self.requests, [])
+
+        urls = {
+            CONF_API_URL: f"http://127.0.0.1:{self.port}/bridge",
+            CONF_RTSP_URL: "rtsps://new-bridge/intercom",
+        }
+        with patch.object(self.hass.config_entries, "async_schedule_reload") as reload:
+            result = await flow.async_step_reconfigure(urls)
+
+        self.assertEqual(result["type"], FlowResultType.ABORT)
+        self.assertEqual(result["reason"], "reconfigure_successful")
+        self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [entry])
+        self.assertEqual(entry.entry_id, entry_id)
+        self.assertEqual(entry.data, {**urls, "other_setting": "keep"})
+        reload.assert_called_once_with(entry_id)
+        self.assertEqual(self.requests, [("GET", "/bridge/status")])
+
+    async def test_reconfigure_rejects_invalid_urls_without_updating(self) -> None:
+        flow, entry = await self.reconfigure_flow()
+        original_data = dict(entry.data)
+        cases = (
+            (
+                {CONF_API_URL: entry.data[CONF_API_URL], CONF_RTSP_URL: "invalid"},
+                {CONF_RTSP_URL: "invalid_rtsp_url"},
+            ),
+            (
+                {CONF_API_URL: "invalid", CONF_RTSP_URL: entry.data[CONF_RTSP_URL]},
+                {"base": "cannot_connect"},
+            ),
+        )
+        with patch.object(self.hass.config_entries, "async_schedule_reload") as reload:
+            for urls, errors in cases:
+                with self.subTest(urls=urls):
+                    result = await flow.async_step_reconfigure(urls)
+                    self.assertEqual(result["type"], FlowResultType.FORM)
+                    self.assertEqual(result["step_id"], "reconfigure")
+                    self.assertEqual(result["errors"], errors)
+                    self.assertEqual(result["data_schema"]({}), urls)
+                    self.assertEqual(entry.data, original_data)
+        reload.assert_not_called()
+        self.assertEqual(self.requests, [])
 
 
 if __name__ == "__main__":
