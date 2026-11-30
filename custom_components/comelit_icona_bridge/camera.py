@@ -15,6 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .button import error_detail
 from .const import CONF_API_URL, CONF_RTSP_URL, DOMAIN, MODEL
 
 _LOGGER = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ class IconaBridgeCamera(Camera):
                         translation_placeholders={
                             "action": "start",
                             "status": str(resp.status),
-                            "error": body[:200] or resp.reason or str(resp.status),
+                            "error": error_detail(body) or resp.reason or str(resp.status),
                         },
                     )
         except (aiohttp.ClientError, TimeoutError) as err:

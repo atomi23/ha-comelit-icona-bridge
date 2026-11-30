@@ -19,6 +19,7 @@ def load_camera():
     package = "custom_components.comelit_icona_bridge"
     directory = Path(__file__).resolve().parents[1].joinpath(*package.split("."))
     modules = {
+        "homeassistant.components.button": SimpleNamespace(ButtonEntity=object),
         "homeassistant.components.camera": SimpleNamespace(
             Camera=object, CameraEntityFeature=SimpleNamespace(STREAM=1)
         ),
@@ -30,7 +31,7 @@ def load_camera():
         "homeassistant.helpers.entity_platform": SimpleNamespace(AddEntitiesCallback=object),
     }
     with patch.dict(sys.modules, modules):
-        for name in ("const", "camera"):
+        for name in ("const", "button", "camera"):
             spec = spec_from_file_location(f"{package}.{name}", directory / f"{name}.py")
             module = module_from_spec(spec)
             sys.modules[spec.name] = module
@@ -72,6 +73,15 @@ class CameraStartTests(unittest.IsolatedAsyncioTestCase):
             [call.args for call in self.session.post.call_args_list],
             [("http://bridge/start",), ("http://bridge/start",)],
         )
+
+    async def test_rejected_start_excludes_panel_status_from_error(self):
+        self.response.status = 500
+        self.response.text = AsyncMock(
+            return_value='{"ok": false, "error": "boom", "host": "10.0.0.5", "port": 64100}'
+        )
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.camera.stream_source()
+        self.assertEqual(raised.exception.translation["translation_placeholders"]["error"], "boom")
 
     async def test_transport_failure_does_not_return_source(self):
         for failure in (ClientConnectionError("unreachable"), TimeoutError()):
