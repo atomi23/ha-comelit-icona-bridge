@@ -1,0 +1,120 @@
+import asyncio
+import socket
+import struct
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
+
+from icona.rtsp_server import LocalRtspServer
+
+
+class RtspAudioTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.server = LocalRtspServer(port=0)
+        self.url = await self.server.start()
+        self.addAsyncCleanup(self.server.stop)
+
+    async def connect(self):
+        port = int(self.url.split(":")[-1].split("/")[0])
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+
+        async def close():
+            writer.close()
+            await writer.wait_closed()
+
+        self.addAsyncCleanup(close)
+        return reader, writer
+
+    async def request(self, reader, writer, method, url_suffix="", transport=""):
+        writer.write(f"{method} {self.url}{url_suffix} RTSP/1.0\r\nCSeq: 1\r\n{transport}\r\n".encode())
+        await writer.drain()
+        response = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 1)
+        self.assertTrue(response.startswith(b"RTSP/1.0 200 OK"), response)
+
+    async def read_tcp_audio(self, reader):
+        async with asyncio.timeout(1):
+            while True:
+                magic, channel, size = struct.unpack("!BBH", await reader.readexactly(4))
+                self.assertEqual(magic, 0x24)
+                packet = await reader.readexactly(size)
+                if channel == 2:
+                    return packet
+
+    async def assert_silence_cadence(self, receive):
+        loop = asyncio.get_running_loop()
+        packet = await receive()
+        start = loop.time()
+        for _ in range(7):
+            self.assertEqual(packet[1] & 0x7F, 8)
+            self.assertEqual(packet[12:], b"\xd5" * 160)
+            next_packet = await receive()
+            seq, ts = struct.unpack_from("!HI", packet, 2)
+            self.assertEqual(struct.unpack_from("!HI", next_packet, 2), (seq + 1, ts + 160))
+            packet = next_packet
+        self.assertAlmostEqual(loop.time() - start, 7 * 0.020, delta=0.095)
+        self.assertEqual(packet[12:], b"\xd5" * 160)
+        return packet
+
+    async def assert_audio_queue_idle(self):
+        queue = self.server.audio_queue
+        with (
+            patch.object(queue, "get", wraps=queue.get) as get,
+            patch.object(queue, "get_nowait", wraps=queue.get_nowait) as get_nowait,
+        ):
+            await asyncio.sleep(0.16)
+        self.assertEqual(get.await_count + get_nowait.call_count, 0)
+        self.assertEqual(self.server._audio_pkt_count, 0)
+
+    async def test_no_queue_poll_without_clients(self):
+        await self.assert_audio_queue_idle()
+
+    async def test_no_queue_poll_for_video_only_client(self):
+        reader, writer = await self.connect()
+        await self.request(reader, writer, "SETUP", "/video", "Transport: RTP/AVP/TCP;interleaved=0-1\r\n")
+        await self.request(reader, writer, "PLAY")
+        await self.assert_audio_queue_idle()
+
+    async def test_tcp_silence_and_real_audio_after_live_pause(self):
+        reader, writer = await self.connect()
+        await self.request(reader, writer, "SETUP", "/audio", "Transport: RTP/AVP/TCP;interleaved=2-3\r\n")
+        await self.request(reader, writer, "PLAY")
+        last_silence = await self.assert_silence_cadence(lambda: self.read_tcp_audio(reader))
+
+        self.server.mark_ready()
+        with self.assertRaises(TimeoutError):
+            await asyncio.wait_for(self.read_tcp_audio(reader), 0.55)
+        payload = b"\x28" * 160
+        self.server.audio_queue.put_nowait(payload)
+        packet = await self.read_tcp_audio(reader)
+        self.assertEqual(packet[12:], payload)
+        self.assertEqual(packet[1], 0x80 | 8)
+        last_seq, last_ts = struct.unpack_from("!HI", last_silence, 2)
+        seq, ts = struct.unpack_from("!HI", packet, 2)
+        self.assertEqual(seq, last_seq + 1)
+        self.assertGreaterEqual(ts - last_ts, 4000)
+
+        self.server.mark_not_ready()
+        self.assertEqual((await self.read_tcp_audio(reader))[12:], b"\xd5" * 160)
+
+    async def test_udp_silence_and_real_audio(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        sock.setblocking(False)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        reader, writer = await self.connect()
+        await self.request(reader, writer, "SETUP", "/audio", f"Transport: RTP/AVP;unicast;client_port={port}\r\n")
+        await self.request(reader, writer, "PLAY")
+
+        async def receive():
+            async with asyncio.timeout(1):
+                return await asyncio.get_running_loop().sock_recv(sock, 2048)
+
+        await self.assert_silence_cadence(receive)
+        self.server.mark_ready()
+        payload = b"\x29" * 160
+        await self.server.audio_queue.put(payload)
+        self.assertEqual((await receive())[12:], payload)
