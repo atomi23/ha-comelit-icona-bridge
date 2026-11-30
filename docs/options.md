@@ -14,6 +14,8 @@
 | `auto_start_on_ring` | Bei Klingeln eingehendes Video starten (Standard true) |
 | `model` | `6741W` |
 
+Die Add-on-Optionen `api_port` und `rtsp_port` legen fest, auf welchen Ports die Bridge lauscht. Die URLs, über die Home Assistant die Bridge erreicht, änderst du separat in der Begleitintegration: [Bridge-URLs ändern](installation.md#bridge-urls-ändern).
+
 ### Steuerungs-API
 
 - `GET /status` — Verbindung, VIP, Video, Klingeln, Medienzähler

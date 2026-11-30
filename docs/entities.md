@@ -6,6 +6,8 @@
 
 Nach [Schritt 3 der Installation](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/installation.md) stehen folgende Entitäten zur Verfügung:
 
+Die [API- und RTSP-URLs lassen sich nachträglich ändern](installation.md#bridge-urls-ändern), ohne die Entitäten neu anzulegen.
+
 | Entität (Beispiel) | Aufgabe |
 |---|---|
 | `camera.comelit_icona_bridge_klingelkamera` | Live-RTSP (ruft beim Streamen `/start` auf); Standbilder werden bei aktivem Video erfasst, sonst wird das zuletzt zwischengespeicherte Bild zurückgegeben |

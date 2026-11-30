@@ -18,6 +18,17 @@ Optional: paste the go2rtc snippet from [`docs/go2rtc-comelit-icona.yaml`](../do
 
 Hourly still preview without lasting outdoor LEDs (PN-32): install [`packages/hourly_klingel_preview.yaml`](../packages/hourly_klingel_preview.yaml) via `homeassistant.packages` **or** the blueprint under [`blueprints/automation/comelit_icona_bridge/`](../blueprints/automation/comelit_icona_bridge/) — see [`docs/hourly-preview.en.md`](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/hourly-preview.en.md). Browser talk needs HTTPS: [`docs/https-mic.en.md`](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/https-mic.en.md).
 
+## Change bridge URLs
+
+If the bridge moves to another host or a port changes, you don't need to remove the companion integration. In Home Assistant, go to **Settings → Devices & services → Comelit ICONA Bridge Camera** and choose **Reconfigure** from the existing integration entry's **⋮** menu.
+
+In the **Reconfigure bridge URLs** dialog, both fields are prefilled with the saved values. Change the fields you need and submit:
+
+- **Control API base URL** (e.g. `http://<host>:8099`): Enter the base URL without `/status`. The integration calls `GET /status` and expects a valid bridge status response. The intercom itself does not need to be connected.
+- **RTSP URL** (e.g. `rtsp://<host>:8557/intercom`): The URL must start with `rtsp://` or `rtsps://` and include a host. The dialog checks only the RTSP URL format, not whether the stream is reachable, and does not start live video.
+
+If validation fails, the saved URLs stay unchanged. On success, the dialog shows **Bridge URLs updated.** Home Assistant reloads the same integration entry; device and entity IDs are preserved.
+
 ## 6741W status
 
 Field-tested on Comelit **6741W**:

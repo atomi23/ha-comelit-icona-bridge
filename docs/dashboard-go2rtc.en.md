@@ -15,6 +15,8 @@ streams:
     - rtsp://127.0.0.1:8557/intercom
 ```
 
+If the RTSP endpoint changes, also update the go2rtc stream URL used here. [Changing the bridge URLs](installation.en.md#change-bridge-urls) in the companion integration does not update the go2rtc configuration.
+
 ### Install hourly preview package
 
 ```yaml
