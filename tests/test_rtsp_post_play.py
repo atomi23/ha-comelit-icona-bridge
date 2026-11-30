@@ -56,6 +56,11 @@ class RtspPostPlayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"\r\nCSeq: {cseq}\r\n".encode(), message)
         return message
 
+    async def test_method_not_allowed_before_play(self):
+        await self.send(self.request("PAUSE", 1))
+        response = await self.expect_response(1, b"405 Method Not Allowed")
+        self.assertIn(b"\r\nAllow: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n", response)
+
     async def test_control_requests_with_interleaved_media_after_play(self):
         await self.send(self.request("OPTIONS", 1))
         await self.expect_response(1)
@@ -89,7 +94,8 @@ class RtspPostPlayTests(unittest.IsolatedAsyncioTestCase):
         await self.send(request + body[:1])
         await self.send(body[1:] + interleaved(2, rtp(8, mic))
                         + self.request("TEARDOWN", 7, headers=session_header))
-        await self.expect_response(6, b"405 Method Not Allowed")
+        response = await self.expect_response(6, b"405 Method Not Allowed")
+        self.assertIn(b"\r\nAllow: OPTIONS, TEARDOWN\r\n", response)
         teardown = await self.expect_response(7)
         self.assertIn(session + b"\r\n", teardown)
         self.assertEqual(self.server.backchannel_queue.get_nowait(), mic)

@@ -44,6 +44,7 @@ import time
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_RTP_PAYLOAD = 1400  # bytes — safe MTU headroom
+_RTSP_METHODS = "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"
 
 # RTCP — seconds between 1900-01-01 (NTP epoch) and 1970-01-01 (Unix epoch).
 # Used to encode wall-clock time into the 64-bit NTP field of Sender Reports.
@@ -436,7 +437,7 @@ class LocalRtspServer:
                 _LOGGER.debug("RTSP %s from %s", method, client_host)
 
                 if method == "OPTIONS":
-                    extra = "Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n"
+                    extra = f"Public: {_RTSP_METHODS}\r\n"
                     if registered:
                         extra += f"Session: {self._session_id}\r\n"
                     self._send(writer, cseq, extra=extra)
@@ -491,7 +492,8 @@ class LocalRtspServer:
                     self._prime_client_with_parameter_sets(client)
 
                 else:
-                    self._send(writer, cseq, status="405 Method Not Allowed")
+                    allowed = "OPTIONS, TEARDOWN" if registered else _RTSP_METHODS
+                    self._send(writer, cseq, extra=f"Allow: {allowed}\r\n", status="405 Method Not Allowed")
                     await writer.drain()
 
         except (TimeoutError, ConnectionError, asyncio.IncompleteReadError):
