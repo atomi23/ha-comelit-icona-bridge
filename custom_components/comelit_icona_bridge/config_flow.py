@@ -136,6 +136,14 @@ def _schema(rtsp_default: str, api_default: str) -> vol.Schema:
     )
 
 
+async def _validate_urls(hass: HomeAssistant, user_input: dict) -> dict[str, str]:
+    if not _valid_rtsp_url(user_input[CONF_RTSP_URL]):
+        return {CONF_RTSP_URL: "invalid_rtsp_url"}
+    if await _probe_status(hass, user_input[CONF_API_URL], timeout=5) is None:
+        return {"base": "cannot_connect"}
+    return {}
+
+
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow with optional :8099 discovery."""
 
@@ -198,15 +206,34 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reconfigure(self, user_input: dict | None = None) -> FlowResult:
+        """Update the bridge URLs on the existing entry."""
+        entries = self.hass.config_entries
+        entry_id = self.context["entry_id"]
+        if (entry := entries.async_get_entry(entry_id)) is None:
+            raise config_entries.UnknownEntry(entry_id)
+
+        errors: dict[str, str] = {}
+        urls = entry.data
+        if self.cur_step is not None and user_input is not None:
+            errors = await _validate_urls(self.hass, user_input)
+            if not errors:
+                entries.async_update_entry(entry, data={**entry.data, **user_input})
+                self.hass.async_create_task(entries.async_reload(entry_id))
+                return self.async_abort(reason="reconfigure_successful")
+            urls = user_input
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=_schema(urls[CONF_RTSP_URL], urls[CONF_API_URL]),
+            errors=errors,
+        )
+
     async def _async_create(self, user_input: dict) -> FlowResult:
         """Validate and create the config entry."""
-        errors: dict[str, str] = {}
         await self.async_set_unique_id("comelit_icona_bridge")
         self._abort_if_unique_id_configured()
-        if not _valid_rtsp_url(user_input[CONF_RTSP_URL]):
-            errors[CONF_RTSP_URL] = "invalid_rtsp_url"
-        elif await _probe_status(self.hass, user_input[CONF_API_URL], timeout=5) is None:
-            errors["base"] = "cannot_connect"
+        errors = await _validate_urls(self.hass, user_input)
         if errors:
             step_id = "confirm" if self._discovered else "manual"
             return self.async_show_form(

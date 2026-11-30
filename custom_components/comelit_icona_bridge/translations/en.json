@@ -17,6 +17,14 @@
           "rtsp_url": "Usually rtsp://127.0.0.1:8557/intercom on the same HA host"
         }
       },
+      "reconfigure": {
+        "title": "Reconfigure bridge URLs",
+        "description": "Update the URLs Home Assistant uses to reach the bridge.",
+        "data": {
+          "api_url": "Control API base URL",
+          "rtsp_url": "RTSP URL"
+        }
+      },
       "manual": {
         "title": "Comelit ICONA Bridge Camera",
         "description": "Could not auto-detect the add-on. Start **Comelit ICONA Bridge**, then enter the URLs (defaults work on most HA OS installs).",
@@ -35,7 +43,8 @@
       "invalid_rtsp_url": "Enter an RTSP URL with a host, starting with rtsp:// or rtsps://."
     },
     "abort": {
-      "already_configured": "Already configured"
+      "already_configured": "Already configured",
+      "reconfigure_successful": "Bridge URLs updated."
     }
   },
   "entity": {
