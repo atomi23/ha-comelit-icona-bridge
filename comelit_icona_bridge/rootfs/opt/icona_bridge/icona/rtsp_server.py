@@ -44,6 +44,7 @@ import time
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_RTP_PAYLOAD = 1400  # bytes — safe MTU headroom
+_RTSP_METHODS = "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"
 
 # RTCP — seconds between 1900-01-01 (NTP epoch) and 1970-01-01 (Unix epoch).
 # Used to encode wall-clock time into the 64-bit NTP field of Sender Reports.
@@ -426,16 +427,26 @@ class LocalRtspServer:
 
         try:
             while self._running:
-                parsed = await self._read_rtsp_request(reader)
+                if registered:
+                    parsed = await self._read_playing_request(reader, client)
+                else:
+                    parsed = await self._read_rtsp_request(reader)
                 if parsed is None:
                     break
                 method, url, headers, cseq = parsed
                 _LOGGER.debug("RTSP %s from %s", method, client_host)
 
                 if method == "OPTIONS":
-                    self._send(writer, cseq, extra=("Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n"))
+                    extra = f"Public: {_RTSP_METHODS}\r\n"
+                    if registered:
+                        extra += f"Session: {self._session_id}\r\n"
+                    self._send(writer, cseq, extra=extra)
 
-                elif method == "DESCRIBE":
+                elif method == "TEARDOWN":
+                    self._send(writer, cseq, extra=f"Session: {self._session_id}\r\n")
+                    break
+
+                elif not registered and method == "DESCRIBE":
                     # go2rtc requests the ONVIF backchannel for a bare rtsp://
                     # URL via this header; only then do we advertise the
                     # sendonly mic track, so plain clients get clean video
@@ -453,14 +464,14 @@ class LocalRtspServer:
                     )
                     await writer.drain()
 
-                elif method == "SETUP":
+                elif not registered and method == "SETUP":
                     transport_hdr = headers.get("transport", "")
                     is_backchannel = "backchannel" in url
                     is_audio = not is_backchannel and ("/audio" in url or "track2" in url)
                     transport_resp = self._parse_setup(transport_hdr, is_audio, client, client_host, is_backchannel)
                     self._send(writer, cseq, extra=(f"Session: {self._session_id}\r\n{transport_resp}\r\n"))
 
-                elif method == "PLAY":
+                elif not registered and method == "PLAY":
                     self._send(writer, cseq, extra=(f"Session: {self._session_id}\r\nRange: npt=0.000-\r\n"))
                     self._active_clients.append(client)
                     registered = True
@@ -479,18 +490,13 @@ class LocalRtspServer:
                     # enough — recent libavformat only reliably sets pix_fmt
                     # from in-band NAL units seen in the actual RTP stream.
                     self._prime_client_with_parameter_sets(client)
-                    await self._read_client_stream(reader, client)
-                    break
-
-                elif method == "TEARDOWN":
-                    self._send(writer, cseq, extra=f"Session: {self._session_id}\r\n")
-                    break
 
                 else:
-                    writer.write(f"RTSP/1.0 405 Method Not Allowed\r\nCSeq: {cseq}\r\n\r\n".encode())
+                    allowed = "OPTIONS, TEARDOWN" if registered else _RTSP_METHODS
+                    self._send(writer, cseq, extra=f"Allow: {allowed}\r\n", status="405 Method Not Allowed")
                     await writer.drain()
 
-        except (TimeoutError, ConnectionError):
+        except (TimeoutError, ConnectionError, asyncio.IncompleteReadError):
             pass
         except Exception:
             _LOGGER.debug("RTSP client error", exc_info=True)
@@ -506,15 +512,12 @@ class LocalRtspServer:
             with contextlib.suppress(Exception):
                 writer.close()
 
-    async def _read_rtsp_request(self, reader: asyncio.StreamReader) -> tuple[str, str, dict[str, str], str] | None:
+    async def _read_rtsp_request(
+        self, reader: asyncio.StreamReader, first_byte: bytes = b"",
+    ) -> tuple[str, str, dict[str, str], str] | None:
         """Read one complete RTSP request. Returns (method, url, headers, cseq) or None on close."""
-        raw = b""
-        while b"\r\n\r\n" not in raw:
-            chunk = await asyncio.wait_for(reader.read(4096), timeout=30.0)
-            if not chunk:
-                return None
-            raw += chunk
-        request = raw.decode("utf-8", errors="replace")
+        raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30.0)
+        request = (first_byte + raw).decode("utf-8", errors="replace")
         lines = [ln for ln in request.split("\r\n") if ln]
         if not lines:
             return None
@@ -527,6 +530,14 @@ class LocalRtspServer:
             if ":" in line:
                 k, v = line.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
+        length = int(headers.get("content-length", "0"))
+        if length < 0:
+            return None
+        async with asyncio.timeout(30.0):
+            while length:
+                chunk_size = min(length, 4096)
+                await reader.readexactly(chunk_size)
+                length -= chunk_size
         cseq = headers.get("cseq", "1")
         return method, url, headers, cseq
 
@@ -569,8 +580,8 @@ class LocalRtspServer:
             )
 
     @staticmethod
-    def _send(writer: asyncio.StreamWriter, cseq: str, extra: str = "") -> None:
-        writer.write(f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n{extra}\r\n".encode())
+    def _send(writer: asyncio.StreamWriter, cseq: str, extra: str = "", *, status: str = "200 OK") -> None:
+        writer.write(f"RTSP/1.0 {status}\r\nCSeq: {cseq}\r\n{extra}\r\n".encode())
 
     @staticmethod
     def _parse_client_port(transport_hdr: str) -> int:
@@ -621,49 +632,22 @@ class LocalRtspServer:
             )
         return sdp
 
-    async def _read_client_stream(self, reader: asyncio.StreamReader, client: _TcpClient) -> None:
-        """Hold the client connection open after PLAY, consuming inbound bytes.
-
-        Two kinds of data may arrive from the client:
-        - RTSP text (TEARDOWN) — ends the session.
-        - Interleaved binary frames ($ ch len ...) — the ONVIF backchannel
-          RTP (client mic) on ``client.backchannel_ch``.  The RTP header is
-          stripped and the G.711 payload queued; rtp_receiver's audio send
-          loop drains ``backchannel_queue`` toward the device.  With no
-          answered call active the payloads just age out of the bounded
-          queue — harmless.
-        """
-        buf = bytearray()
+    async def _read_playing_request(
+        self, reader: asyncio.StreamReader, client: _TcpClient,
+    ) -> tuple[str, str, dict[str, str], str] | None:
+        """Read the next control request, routing interleaved mic RTP along the way."""
         while self._running:
             try:
-                data = await asyncio.wait_for(reader.read(4096), timeout=30.0)
+                first_byte = await asyncio.wait_for(reader.readexactly(1), timeout=30.0)
             except TimeoutError:
                 continue
-            if not data:
-                break
-            buf += data
-            while buf:
-                if buf[0] == 0x24:  # '$' interleaved binary frame
-                    if len(buf) < 4:
-                        break
-                    ch = buf[1]
-                    length = (buf[2] << 8) | buf[3]
-                    if len(buf) < 4 + length:
-                        break
-                    frame = bytes(buf[4 : 4 + length])
-                    del buf[: 4 + length]
-                    if client.backchannel_ch is not None and ch == client.backchannel_ch:
-                        self._on_backchannel_rtp(frame)
-                else:
-                    # RTSP text (e.g. TEARDOWN).  Consume up to the next line;
-                    # wait for more bytes if a full line isn't buffered yet.
-                    nl = buf.find(b"\n")
-                    if nl == -1:
-                        break
-                    line = bytes(buf[: nl + 1])
-                    del buf[: nl + 1]
-                    if b"TEARDOWN" in line:
-                        return
+            if first_byte != b"$":
+                return await self._read_rtsp_request(reader, first_byte)
+            channel, length = struct.unpack("!BH", await reader.readexactly(3))
+            frame = await reader.readexactly(length)
+            if channel == client.backchannel_ch:
+                self._on_backchannel_rtp(frame)
+        return None
 
     def _on_backchannel_rtp(self, rtp: bytes) -> None:
         """Strip the RTP header off a backchannel packet and queue the G.711.
