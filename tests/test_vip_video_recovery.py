@@ -105,6 +105,44 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
             stop.assert_awaited_once()
             self.assertFalse(session.active)
 
+    async def test_disconnect_during_answer_returns_structured_error(self):
+        self.service._connected = True
+        session = await self.start_inbound_successfully()
+        session._rtp_receiver = AsyncMock()
+        send_started = asyncio.Event()
+        resume_send = asyncio.Event()
+        stopped = asyncio.Event()
+        stop = session.stop
+
+        async def send_binary(*args):
+            if send_started.is_set():
+                await resume_send.wait()
+            send_started.set()
+
+        async def stop_and_signal(*args, **kwargs):
+            await stop(*args, **kwargs)
+            stopped.set()
+
+        async with TestClient(TestServer(build_app(self.service))) as api, asyncio.timeout(1):
+            with (
+                patch.object(self.panel, "send_binary", send_binary),
+                patch.object(session, "stop", stop_and_signal),
+            ):
+                async with asyncio.TaskGroup() as tasks:
+                    answer = tasks.create_task(api.post("/answer"))
+                    await send_started.wait()
+                    self.panel.connected = False
+                    self.service._on_disconnect()
+                    await stopped.wait()
+                    resume_send.set()
+                async with answer.result() as response:
+                    self.assertEqual(response.status, 500)
+                    result = await response.json()
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error"], "tcp_disconnected")
+                self.assertFalse(result["video_active"])
+                self.assertNotIn("answered", [event["type"] for event in result["recent_events"]])
+
     async def test_outbound_start_after_disconnect_uses_a_new_session(self):
         await self.check_start_after_disconnect("start_video")
 
