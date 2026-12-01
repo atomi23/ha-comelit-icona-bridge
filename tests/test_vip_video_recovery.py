@@ -50,11 +50,14 @@ class FakePanelTransport:
 
 class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.service = IconaBridgeService({"host": "fake-panel", "auto_start_on_ring": False})
+        self.service = IconaBridgeService({
+            "host": "fake-panel", "auto_start_on_ring": False, "bind_host": "127.0.0.1", "rtsp_port": 0,
+        })
         self.panel = FakePanelTransport()
         self.service.client = self.panel
         self.service.device_config = DeviceConfig(apt_address="SB000006", caller_address="SB100001")
-        self.service.ensure_rtsp = AsyncMock()
+        await self.service.ensure_rtsp()
+        self.addAsyncCleanup(self.service.rtsp.stop)
         self.service._ctpp_init_ts = 1
         await self.service._start_vip_listener()
 
@@ -79,11 +82,13 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
             status = await (await api.get("/status")).json()
             self.assertTrue(status["vip_listener"])
             self.assertFalse(status["video_active"])
+            self.assertFalse(self.service.rtsp._ready_event.is_set())
             await self.assert_next_ring_received()
 
     async def test_incoming_video_error_restores_vip(self):
         with self.assertRaises(VideoCallError):
             await self.service.start_inbound("SB100001", 123)
+        self.assertFalse(self.service.rtsp._ready_event.is_set())
         await self.assert_next_ring_received()
 
     async def start_successfully(self, timeout=False):
@@ -103,6 +108,7 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(asyncio.shield(session._timeout_task), 1)
         await self.assert_next_ring_received()
         self.assertIsNone(self.service.session)
+        self.assertFalse(self.service.rtsp._ready_event.is_set())
 
     async def test_stale_call_end_does_not_clobber_new_session(self):
         await self.check_stale_callback("_on_call_end")
@@ -118,16 +124,35 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async with self.service._session_lock:
             callback()
             self.assertIs(self.service.session, old, "Callback bypassed session lock")
-        new = await self.start_successfully()
+        new = await self.start_inbound_successfully()
         await asyncio.sleep(0.02)
         self.assertIs(self.service.session, new, "Old callback cleared the newer session")
         self.assertTrue(new.active)
+        self.assertTrue(self.service.rtsp._ready_event.is_set())
         self.assertIsNone(self.service._vip._task, "VIP stole CTPP from the newer session")
 
     async def test_explicit_stop_restores_vip(self):
         await self.start_successfully()
         await self.service.stop_video()
+        self.assertFalse(self.service.rtsp._ready_event.is_set())
         await self.assert_next_ring_received()
+
+    async def test_panel_disconnect_resumes_audio_keepalive(self):
+        await self.start_inbound_successfully()
+        self.assertTrue(self.service.rtsp._ready_event.is_set())
+        self.panel.connected = False
+        self.service._on_disconnect()
+        self.assertFalse(self.service.rtsp._ready_event.is_set())
+
+    async def test_start_returning_after_panel_disconnect_does_not_pause_keepalive(self):
+        async def start(session, *args, **kwargs):
+            session._active = True
+            self.panel.connected = False
+            self.service._on_disconnect()
+
+        with patch.object(VideoCallSession, "start_inbound", start):
+            await self.service.start_inbound("SB100001", 123)
+        self.assertFalse(self.service.rtsp._ready_event.is_set())
 
     async def assert_ring_status(self, api, *, ringing, pending, ring_ts=None):
         status = await (await api.get("/status")).json()
@@ -224,6 +249,7 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def check_inbound_timeout(self, *, newer_ring):
         async with TestClient(TestServer(build_app(self.service))) as api:
             session = await self.start_inbound_successfully()
+            self.assertTrue(self.service.rtsp._ready_event.is_set())
             await self.assert_ring_status(api, ringing=True, pending=True, ring_ts=123)
             if newer_ring:
                 session._forward_ring(call_frame(0x18C0, 124, 1))
@@ -234,6 +260,7 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(status["video_active"])
             self.assertIsNone(self.service.session)
+            self.assertFalse(self.service.rtsp._ready_event.is_set())
 
     async def test_timeout_clears_its_inbound_ring(self):
         await self.check_inbound_timeout(newer_ring=False)
