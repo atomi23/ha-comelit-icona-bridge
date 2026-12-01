@@ -47,6 +47,51 @@ class RtspAudioTests(unittest.IsolatedAsyncioTestCase):
                 if channel == 2:
                     return packet
 
+    async def play_both_tracks(self):
+        reader, writer = await self.connect()
+        for track, channels in (("video", "0-1"), ("audio", "2-3")):
+            await self.request(
+                reader, writer, "SETUP", f"/{track}",
+                f"Transport: RTP/AVP/TCP;interleaved={channels}\r\n",
+            )
+        await self.request(reader, writer, "PLAY")
+        return reader
+
+    async def read_sender_report(self, reader):
+        async with asyncio.timeout(1):
+            while True:
+                magic, channel, size = struct.unpack("!BBH", await reader.readexactly(4))
+                self.assertEqual(magic, 0x24)
+                packet = await reader.readexactly(size)
+                if channel in (1, 3) and packet[1] == 200:
+                    return channel, *struct.unpack_from("!III", packet, 16)
+
+    async def test_idle_sender_report_only_for_audio_keepalive(self):
+        reader = await self.play_both_tracks()
+
+        report = await self.read_sender_report(reader)
+
+        self.assertEqual(report[0], 3, report)
+        self.assertGreater(report[2], 0)
+
+    async def test_periodic_sender_report_omits_audio_after_reset(self):
+        self.server.mark_ready()
+        with patch("icona.rtsp_server._RTCP_SR_INTERVAL_S", 0.1):
+            reader = await self.play_both_tracks()
+            self.server.audio_queue.put_nowait(b"\xd5" * 160)
+            report = await self.read_sender_report(reader)
+            while report[0] != 3:
+                report = await self.read_sender_report(reader)
+            self.assertGreater(report[2], 0)
+
+            self.server.reset()
+            video = struct.pack("!BBHII", 0x80, 96, 1, 9000, 1) + b"\x65\x01"
+            self.server.rtp_queue.put_nowait(video)
+
+            for _ in range(2):
+                report = await self.read_sender_report(reader)
+                self.assertEqual((report[0], report[2], report[3]), (1, 1, 2), report)
+
     async def assert_silence_cadence(self, receive):
         loop = asyncio.get_running_loop()
         packet = await receive()
