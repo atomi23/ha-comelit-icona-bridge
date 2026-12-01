@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
 
 from main import IconaBridgeService, build_app
-from icona.exceptions import VideoCallError
+from icona.exceptions import ComelitError, VideoCallError
 from icona.models import DeviceConfig
 from icona.video_call import VideoCallSession
 
@@ -91,6 +91,71 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.service.rtsp._ready_event.is_set())
         await self.assert_next_ring_received()
 
+    async def test_disconnect_clears_active_video(self):
+        self.service._connected = True
+        session = await self.start_successfully()
+        self.panel.connected = False
+        with patch.object(session, "stop", wraps=session.stop) as stop:
+            self.service._on_disconnect()
+            self.assertFalse(self.service.status["video_active"])
+            self.assertIsNone(self.service.session)
+            events = self.service.status["recent_events"]
+            self.assertEqual([event["type"] for event in events], ["video_started", "video_stopped"])
+            await asyncio.sleep(0)
+            stop.assert_awaited_once()
+            self.assertFalse(session.active)
+
+    async def test_outbound_start_after_disconnect_uses_a_new_session(self):
+        await self.check_start_after_disconnect("start_video")
+
+    async def test_inbound_start_after_disconnect_uses_a_new_session(self):
+        await self.check_start_after_disconnect("start_inbound", "SB100001", 123)
+
+    async def test_disconnect_during_start_does_not_publish_dead_session(self):
+        for method, args in (("start_video", ()), ("start_inbound", ("SB100001", 123))):
+            with self.subTest(method=method):
+                self.panel.connected = self.service._connected = True
+
+                async def start(session, *args, **kwargs):
+                    self.panel.connected = False
+                    self.service._on_disconnect()
+                    session._active = True
+
+                with (
+                    patch.object(VideoCallSession, "start", start),
+                    patch.object(VideoCallSession, "start_inbound", start),
+                    self.assertRaisesRegex(ComelitError, "tcp_disconnected"),
+                ):
+                    await getattr(self.service, method)(*args)
+                self.assertIsNone(self.service.session)
+                self.assertFalse(self.service.status["video_active"])
+
+    async def check_start_after_disconnect(self, method, *args):
+        async def start(session, *args, **kwargs):
+            session._active = True
+
+        async def reconnect():
+            self.service.client = FakePanelTransport()
+            self.service._connected = True
+
+        self.service._connected = True
+        old = await self.start_successfully()
+        self.panel.connected = False
+        self.service._on_disconnect()
+        with (
+            patch.object(self.service, "connect", side_effect=reconnect) as connect,
+            patch.object(self.panel, "disconnect", new_callable=AsyncMock, create=True),
+            patch.object(VideoCallSession, "start", start),
+            patch.object(VideoCallSession, "start_inbound", start),
+        ):
+            result = await getattr(self.service, method)(*args)
+            self.assertFalse(result.get("already", False))
+            connect.assert_awaited_once()
+            self.assertTrue(result["connected"])
+            self.assertTrue(result["video_active"])
+            self.assertIsNot(self.service.session, old)
+            self.assertFalse(old.active)
+
     async def start_successfully(self, timeout=False):
         async def start(session):
             session._active = True
@@ -150,7 +215,10 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.panel.connected = False
             self.service._on_disconnect()
 
-        with patch.object(VideoCallSession, "start_inbound", start):
+        with (
+            patch.object(VideoCallSession, "start_inbound", start),
+            self.assertRaisesRegex(ComelitError, "tcp_disconnected"),
+        ):
             await self.service.start_inbound("SB100001", 123)
         self.assertFalse(self.service.rtsp._ready_event.is_set())
 

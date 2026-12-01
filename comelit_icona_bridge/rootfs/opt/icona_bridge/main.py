@@ -95,6 +95,7 @@ class IconaBridgeService:
         self.rtsp: LocalRtspServer | None = None
         self.session: VideoCallSession | None = None
         self._session_ring: tuple[str, int] | None = None
+        self._session_cleanup: asyncio.Task[None] | None = None
         self._vip: VipEventListener | None = None
         self._ctpp_init_ts: int = 0
         self._session_lock = asyncio.Lock()
@@ -214,12 +215,26 @@ class IconaBridgeService:
     def _on_disconnect(self) -> None:
         LOG.warning("ICONA TCP dropped unexpectedly")
         self._connected = False
-        self._set_rtsp_ready(False)
         self._clear_ring(self._current_ring)
+        self._discard_disconnected_session()
         if self._vip is not None:
             asyncio.get_running_loop().create_task(self._vip.stop())
         self._vip = None
         self.last_error = "tcp_disconnected"
+
+    def _discard_disconnected_session(self) -> None:
+        session = self._detach_session()
+        if session is not None:
+            self._record_event("video_stopped")
+            self._session_cleanup = asyncio.create_task(self._stop_disconnected_session(session))
+
+    async def _stop_disconnected_session(self, session: VideoCallSession) -> None:
+        try:
+            await session.stop(reason="TCP disconnected")
+        except Exception:
+            LOG.exception("Failed to stop disconnected video session")
+        finally:
+            self._session_cleanup = None
 
     async def _start_vip_listener(self) -> None:
         assert self.client is not None
@@ -309,6 +324,9 @@ class IconaBridgeService:
                 or not getattr(self.client, "connected", False)
             )
             if needs_connect:
+                self._discard_disconnected_session()
+                if self._session_cleanup is not None:
+                    await asyncio.shield(self._session_cleanup)
                 if self.client is not None:
                     with contextlib.suppress(Exception):
                         if self._vip is not None:
@@ -330,12 +348,6 @@ class IconaBridgeService:
             async with self._session_lock:
                 if self.closing or self.connected:
                     continue
-                if self.session is not None:
-                    self._set_rtsp_ready(False)
-                    with contextlib.suppress(Exception):
-                        await self.session.stop()
-                    self.session = None
-                    self._session_ring = None
                 LOG.info("Reconnecting to ICONA panel %s:%s", self.host, self.port)
                 try:
                     await self._ensure_connected()
@@ -350,18 +362,19 @@ class IconaBridgeService:
     async def start_video(self) -> dict[str, Any]:
         """Outbound live view (HA-initiated, no doorbell ring required)."""
         async with self._session_lock:
-            if self.session and self.session.active:
+            if self.connected and self.session and self.session.active:
                 return {"ok": True, "already": True, **self.status}
             self._set_rtsp_ready(False)
             await self._ensure_connected()
-            assert self.client is not None
+            client = self.client
+            assert client is not None
             assert self.device_config is not None
             await self.ensure_rtsp()
             # Pause VIP listen task so video owns CTPP reads; keep channels.
             if self._vip is not None:
                 await self._vip.stop_task()
             # Drop stale VIP renewals so outbound call_init reads clean responses.
-            ctpp = self.client.get_channel("CTPP")
+            ctpp = client.get_channel("CTPP")
             if ctpp is not None:
                 while not ctpp.response_queue.empty():
                     try:
@@ -369,7 +382,7 @@ class IconaBridgeService:
                     except Exception:
                         break
             session = VideoCallSession(
-                self.client,
+                client,
                 self.device_config,
                 auto_timeout=True,
                 rtsp_server=self.rtsp,
@@ -383,6 +396,9 @@ class IconaBridgeService:
             except Exception:
                 await self._resume_vip()
                 raise
+            if not client.connected:
+                await session.stop(reason="TCP disconnected")
+                raise ComelitError("tcp_disconnected")
             self.session = session
             self._session_ring = None
             self.last_error = None
@@ -393,7 +409,7 @@ class IconaBridgeService:
     async def start_inbound(self, entrance_addr: str | None = None, ring_ts: int | None = None) -> dict[str, Any]:
         """Passive inbound video after a doorbell ring (other phones still ring)."""
         async with self._session_lock:
-            if self.session and self.session.active:
+            if self.connected and self.session and self.session.active:
                 return {"ok": True, "already": True, **self.status}
             self._set_rtsp_ready(False)
             await self._ensure_connected()
@@ -423,8 +439,11 @@ class IconaBridgeService:
             except Exception:
                 await self._resume_vip()
                 raise
+            if not client.connected:
+                await session.stop(reason="TCP disconnected")
+                raise ComelitError("tcp_disconnected")
             self.session = session
-            self._set_rtsp_ready(session.active and client.connected)
+            self._set_rtsp_ready(session.active)
             self._session_ring = (entrance_addr, ring_ts)
             self.last_error = None
             self._record_event("video_started", mode="inbound", entrance=entrance_addr)
@@ -510,16 +529,21 @@ class IconaBridgeService:
     def _on_call_end(self, session: VideoCallSession) -> None:
         asyncio.create_task(self._finish_session(session))
 
+    def _detach_session(self) -> VideoCallSession | None:
+        session = self.session
+        self._set_rtsp_ready(False)
+        self._clear_ring(self._session_ring)
+        self.session = None
+        self._session_ring = None
+        return session
+
     async def _finish_session(self, session: VideoCallSession) -> None:
         async with self._session_lock:
             if self.session is not session:
                 return
             LOG.info("Video session ended")
-            self._set_rtsp_ready(False)
+            self._detach_session()
             await session.stop()
-            self._clear_ring(self._session_ring)
-            self.session = None
-            self._session_ring = None
             self._record_event("video_stopped")
             await self._resume_vip()
 
@@ -533,12 +557,9 @@ class IconaBridgeService:
 
     async def stop_video(self) -> dict[str, Any]:
         async with self._session_lock:
-            self._set_rtsp_ready(False)
-            if self.session is not None:
-                await self.session.stop()
-                self._clear_ring(self._session_ring)
-                self.session = None
-                self._session_ring = None
+            session = self._detach_session()
+            if session is not None:
+                await session.stop()
             else:
                 self._clear_ring(self._current_ring)
             self._record_event("video_stopped")
@@ -574,6 +595,8 @@ class IconaBridgeService:
 
     async def shutdown(self) -> None:
         await self.stop_video()
+        if self._session_cleanup is not None:
+            await asyncio.shield(self._session_cleanup)
         if self._vip is not None:
             with contextlib.suppress(Exception):
                 await self._vip.stop()
