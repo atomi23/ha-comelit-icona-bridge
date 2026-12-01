@@ -16,7 +16,7 @@ from .channels import Channel, ChannelType
 from .client import IconaBridgeClient
 from .const import DOMAIN
 from .ctpp import ctpp_init_sequence
-from .exceptions import VideoCallError
+from .exceptions import ConnectionComelitError, VideoCallError
 from .models import DeviceConfig
 from .protocol import (
     encode_answer_peer,
@@ -126,7 +126,7 @@ class VideoCallSession:
         # Set by answer_inbound() before sending peer+call_accepted; the CTPP monitor
         # routes non-CALL_END 0x1840 messages here so the drain loop can ACK them
         # with the correct transform format instead of the monitor's own ACK path.
-        self._answer_handoff: asyncio.Queue[bytes] | None = None
+        self._answer_handoff: asyncio.Queue[bytes | None] | None = None
 
     @property
     def active(self) -> bool:
@@ -571,7 +571,9 @@ class VideoCallSession:
         """
         self._active = False
         self._inbound_device_rtpc = None
-        self._answer_handoff = None
+        handoff, self._answer_handoff = self._answer_handoff, None
+        if handoff is not None:
+            handoff.put_nowait(None)
 
         for task_attr in ("_timeout_task", "_tcp_task", "_ctpp_task"):
             task = getattr(self, task_attr)
@@ -1165,7 +1167,8 @@ class VideoCallSession:
         # Set handoff queue BEFORE sending peer+call_accepted so the CTPP
         # monitor routes any 0x1840 messages (including 0x000A/0x000E) here
         # instead of ACKing them itself.  Cleared in the finally block.
-        self._answer_handoff = asyncio.Queue()
+        handoff: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._answer_handoff = handoff
         try:
             async with self._ctpp_lock:
                 self._call_counter = (self._call_counter + _CTR_INCR_BYTE4) & 0xFFFFFFFF
@@ -1186,9 +1189,11 @@ class VideoCallSession:
                 if remaining <= 0:
                     break
                 try:
-                    data = await asyncio.wait_for(self._answer_handoff.get(), timeout=remaining)
+                    data = await asyncio.wait_for(handoff.get(), timeout=remaining)
                 except TimeoutError:
                     break
+                if data is None or not self._client.connected:
+                    raise ConnectionComelitError("tcp_disconnected")
                 if len(data) < 8:
                     continue
                 msg_type = struct.unpack_from("<H", data, 0)[0]
@@ -1204,19 +1209,22 @@ class VideoCallSession:
         finally:
             self._answer_handoff = None
 
-        if self._inbound_device_rtpc is not None:
+        device_rtpc = self._inbound_device_rtpc
+        if device_rtpc is not None and self._client.connected:
             try:
-                await asyncio.wait_for(self._inbound_device_rtpc.open_event.wait(), timeout=VIDEO_RESPONSE_TIMEOUT)
-                self._device_rtpc_req_id = self._inbound_device_rtpc.server_channel_id
+                await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=VIDEO_RESPONSE_TIMEOUT)
+                self._device_rtpc_req_id = device_rtpc.server_channel_id
                 _LOGGER.debug("Answer: device RTPC=0x%04X", self._device_rtpc_req_id)
             except TimeoutError:
                 _LOGGER.warning("answer_inbound: device RTPC not opened within timeout — audio unavailable")
+
+        if not self._client.connected:
+            raise ConnectionComelitError("tcp_disconnected")
 
         if self._rtp_receiver and self._device_rtpc_req_id:
             # TCP TX path for TCP-media sessions: frames go out on the
             # device's own RTPC channel (send_binary frames them with the
             # same req_id the UDP path stamps into its ICONA header).
-            device_rtpc = self._inbound_device_rtpc
             client = self._client
             tcp_send = None
             if device_rtpc is not None:
