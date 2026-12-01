@@ -174,7 +174,7 @@ class LocalRtspServer:
         self._udp_host: str | None = None
         self._udp_video_port: int = 0
         self._udp_audio_port: int = 0
-        self._udp_audio_client: _TcpClient | None = None
+        self._udp_client: _TcpClient | None = None
 
         # Active TCP clients — appended on PLAY, removed on disconnect
         self._active_clients: list[_TcpClient] = []
@@ -288,7 +288,7 @@ class LocalRtspServer:
         """Stop the server, feed tasks, and all client connections."""
         self._running = False
         self._active_clients.clear()
-        self._udp_audio_client = None
+        self._clear_udp_target()
 
         for task in self._feed_tasks:
             if not task.done():
@@ -530,11 +530,17 @@ class LocalRtspServer:
                 writer.close()
 
     def _remove_client(self, client: _TcpClient) -> None:
-        if self._udp_audio_client is client:
-            self._udp_audio_client = None
+        if self._udp_client is client:
+            self._clear_udp_target()
         with contextlib.suppress(ValueError):
             self._active_clients.remove(client)
             self._audio_wakeup.set()
+
+    def _clear_udp_target(self) -> None:
+        self._udp_client = None
+        self._udp_host = None
+        self._udp_video_port = 0
+        self._udp_audio_port = 0
 
     async def _read_rtsp_request(
         self, reader: asyncio.StreamReader, first_byte: bytes = b"",
@@ -590,9 +596,11 @@ class LocalRtspServer:
             return f"Transport: RTP/AVP/TCP;unicast;interleaved={channel}-{channel + 1}"
         else:
             client_port = self._parse_client_port(transport_hdr)
+            if self._udp_client is not client:
+                self._clear_udp_target()
+                self._udp_client = client
             if is_audio:
                 self._udp_audio_port = client_port
-                self._udp_audio_client = client
                 self._audio_wakeup.set()
                 server_port = self._audio_server_port
             else:
@@ -1004,7 +1012,7 @@ class LocalRtspServer:
     def _needs_audio_keepalive(self) -> bool:
         return not self._ready_event.is_set() and any(
             not client.writer.is_closing()
-            and (client.audio_ch is not None or (self._udp_audio_port and client is self._udp_audio_client))
+            and (client.audio_ch is not None or (self._udp_audio_port and client is self._udp_client))
             for client in self._active_clients
         )
 
