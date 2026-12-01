@@ -123,7 +123,7 @@ class RtspAudioTests(unittest.IsolatedAsyncioTestCase):
         await self.server.audio_queue.put(payload)
         self.assertEqual((await receive())[12:], payload)
 
-    async def call_audio_burst_counts(self):
+    async def play_call_audio(self, *, inbound):
         service = IconaBridgeService({"host": "fake-panel", "enable_vip_listener": False})
         service.client = SimpleNamespace(
             connected=True, get_channel=lambda name: None, remove_channel=lambda name: None
@@ -132,17 +132,24 @@ class RtspAudioTests(unittest.IsolatedAsyncioTestCase):
         service.rtsp = self.server
         self.addAsyncCleanup(service.stop_video)
 
-        async def start(session):
+        async def start(session, *args, **kwargs):
             session._active = True
 
-        with patch.object(VideoCallSession, "start", start):
-            result = await service.start_video()
+        if inbound:
+            with patch.object(VideoCallSession, "start_inbound", start):
+                result = await service.start_inbound("SB100001", 123)
+        else:
+            with patch.object(VideoCallSession, "start", start):
+                result = await service.start_video()
         self.assertTrue(result["video_active"])
 
         reader, writer = await self.connect()
         await self.request(reader, writer, "SETUP", "/audio", "Transport: RTP/AVP/TCP;interleaved=2-3\r\n")
         await self.request(reader, writer, "PLAY")
+        return service, reader
 
+    async def call_audio_burst_counts(self):
+        service, reader = await self.play_call_audio(inbound=True)
         frames = (b"\x28" * 160, b"\x29" * 160)
         self.server.audio_queue.put_nowait(frames[0])
         real = silence = 0
@@ -162,5 +169,9 @@ class RtspAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read_tcp_audio(reader))[12:], b"\xd5" * 160)
         return real, silence
 
-    async def test_tcp_no_silence_in_active_call_burst_gap(self):
+    async def test_tcp_no_silence_in_inbound_call_burst_gap(self):
         self.assertEqual(await self.call_audio_burst_counts(), (2, 0), "(real packets, injected silence packets)")
+
+    async def test_tcp_outbound_call_keeps_sending_silence(self):
+        _, reader = await self.play_call_audio(inbound=False)
+        await self.assert_silence_cadence(lambda: self.read_tcp_audio(reader))

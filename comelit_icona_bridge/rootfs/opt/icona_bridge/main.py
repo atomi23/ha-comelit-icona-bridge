@@ -354,15 +354,14 @@ class IconaBridgeService:
                 return {"ok": True, "already": True, **self.status}
             self._set_rtsp_ready(False)
             await self._ensure_connected()
-            client = self.client
-            assert client is not None
+            assert self.client is not None
             assert self.device_config is not None
             await self.ensure_rtsp()
             # Pause VIP listen task so video owns CTPP reads; keep channels.
             if self._vip is not None:
                 await self._vip.stop_task()
             # Drop stale VIP renewals so outbound call_init reads clean responses.
-            ctpp = client.get_channel("CTPP")
+            ctpp = self.client.get_channel("CTPP")
             if ctpp is not None:
                 while not ctpp.response_queue.empty():
                     try:
@@ -370,7 +369,7 @@ class IconaBridgeService:
                     except Exception:
                         break
             session = VideoCallSession(
-                client,
+                self.client,
                 self.device_config,
                 auto_timeout=True,
                 rtsp_server=self.rtsp,
@@ -385,7 +384,6 @@ class IconaBridgeService:
                 await self._resume_vip()
                 raise
             self.session = session
-            self._set_rtsp_ready(session.active and client.connected)
             self._session_ring = None
             self.last_error = None
             self._record_event("video_started", mode="outbound")

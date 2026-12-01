@@ -124,7 +124,7 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
         async with self.service._session_lock:
             callback()
             self.assertIs(self.service.session, old, "Callback bypassed session lock")
-        new = await self.start_successfully()
+        new = await self.start_inbound_successfully()
         await asyncio.sleep(0.02)
         self.assertIs(self.service.session, new, "Old callback cleared the newer session")
         self.assertTrue(new.active)
@@ -133,26 +133,25 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_stop_restores_vip(self):
         await self.start_successfully()
-        self.assertTrue(self.service.rtsp._ready_event.is_set())
         await self.service.stop_video()
         self.assertFalse(self.service.rtsp._ready_event.is_set())
         await self.assert_next_ring_received()
 
     async def test_panel_disconnect_resumes_audio_keepalive(self):
-        await self.start_successfully()
+        await self.start_inbound_successfully()
         self.assertTrue(self.service.rtsp._ready_event.is_set())
         self.panel.connected = False
         self.service._on_disconnect()
         self.assertFalse(self.service.rtsp._ready_event.is_set())
 
     async def test_start_returning_after_panel_disconnect_does_not_pause_keepalive(self):
-        async def start(session):
+        async def start(session, *args, **kwargs):
             session._active = True
             self.panel.connected = False
             self.service._on_disconnect()
 
-        with patch.object(VideoCallSession, "start", start):
-            await self.service.start_video()
+        with patch.object(VideoCallSession, "start_inbound", start):
+            await self.service.start_inbound("SB100001", 123)
         self.assertFalse(self.service.rtsp._ready_event.is_set())
 
     async def assert_ring_status(self, api, *, ringing, pending, ring_ts=None):
