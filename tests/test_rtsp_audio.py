@@ -4,11 +4,15 @@ import struct
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
 
+from icona.models import DeviceConfig
 from icona.rtsp_server import LocalRtspServer
+from icona.video_call import VideoCallSession
+from main import IconaBridgeService
 
 
 class RtspAudioTests(unittest.IsolatedAsyncioTestCase):
@@ -118,3 +122,45 @@ class RtspAudioTests(unittest.IsolatedAsyncioTestCase):
         payload = b"\x29" * 160
         await self.server.audio_queue.put(payload)
         self.assertEqual((await receive())[12:], payload)
+
+    async def call_audio_burst_counts(self):
+        service = IconaBridgeService({"host": "fake-panel", "enable_vip_listener": False})
+        service.client = SimpleNamespace(
+            connected=True, get_channel=lambda name: None, remove_channel=lambda name: None
+        )
+        service.device_config = DeviceConfig(apt_address="SB000006", caller_address="SB100001")
+        service.rtsp = self.server
+        self.addAsyncCleanup(service.stop_video)
+
+        async def start(session):
+            session._active = True
+
+        with patch.object(VideoCallSession, "start", start):
+            result = await service.start_video()
+        self.assertTrue(result["video_active"])
+
+        reader, writer = await self.connect()
+        await self.request(reader, writer, "SETUP", "/audio", "Transport: RTP/AVP/TCP;interleaved=2-3\r\n")
+        await self.request(reader, writer, "PLAY")
+
+        frames = (b"\x28" * 160, b"\x29" * 160)
+        self.server.audio_queue.put_nowait(frames[0])
+        real = silence = 0
+        async with asyncio.timeout(2):
+            while real < len(frames):
+                payload = (await self.read_tcp_audio(reader))[12:]
+                if payload == b"\xd5" * 160:
+                    silence += 1
+                else:
+                    self.assertEqual(payload, frames[real])
+                    real += 1
+                    if real == 1:
+                        await asyncio.sleep(0.12)
+                        self.server.audio_queue.put_nowait(frames[1])
+
+        await service.stop_video()
+        self.assertEqual((await self.read_tcp_audio(reader))[12:], b"\xd5" * 160)
+        return real, silence
+
+    async def test_tcp_no_silence_in_active_call_burst_gap(self):
+        self.assertEqual(await self.call_audio_burst_counts(), (2, 0), "(real packets, injected silence packets)")
