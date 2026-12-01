@@ -426,14 +426,12 @@ class IconaBridgeService:
         first frame; this is a no-op success.
         """
         async with self._session_lock:
+            if self.session and self.session.active and self._session_ring is None:
+                return {"ok": True, **self.status}
             await self._ensure_connected()
-            if self.session is None or not self.session.active:
-                # Need inbound first
-                pass
-            else:
-                ring = self._session_ring or self._current_ring
+            if self.session and self.session.active:
                 await self.session.answer_inbound()
-                self._clear_ring(ring)
+                self._clear_ring(self._session_ring)
                 self._record_event("answered")
                 return {"ok": True, **self.status}
 
@@ -447,10 +445,9 @@ class IconaBridgeService:
             return {"ok": True, "note": "outbound_live_no_ring", **self.status}
 
         async with self._session_lock:
-            if self.session and self.session.active:
-                ring = self._session_ring or self._current_ring
+            if self.session and self.session.active and self._session_ring is not None:
                 await self.session.answer_inbound()
-                self._clear_ring(ring)
+                self._clear_ring(self._session_ring)
                 self._record_event("answered")
             return {"ok": True, **self.status}
 
