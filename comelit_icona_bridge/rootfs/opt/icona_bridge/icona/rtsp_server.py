@@ -1088,7 +1088,7 @@ class LocalRtspServer:
     # ------------------------------------------------------------------
 
     async def _rtcp_sr_loop(self) -> None:
-        """Emit one RTCP Sender Report per stream every _RTCP_SR_INTERVAL_S.
+        """Emit RTCP Sender Reports every _RTCP_SR_INTERVAL_S for streams that have sent RTP.
 
         RFC 3550 §6.4.1.  Without these, well-behaved clients (VLC, go2rtc,
         browsers via MSE/WebRTC) cannot map RTP timestamps to wall-clock
@@ -1106,25 +1106,27 @@ class LocalRtspServer:
                 if self._active_clients or self._udp_host:
                     ntp_secs, ntp_frac = _ntp_now()
 
-                    video_sr = _build_rtcp_sr(
-                        ssrc=self._video_ssrc,
-                        ntp_secs=ntp_secs,
-                        ntp_frac=ntp_frac,
-                        rtp_ts=self._last_video_rtp_ts,
-                        pkt_count=self._video_pkt_count,
-                        octet_count=self._video_octet_count,
-                    )
-                    self._broadcast_rtcp(video_sr, is_video=True)
+                    if self._video_pkt_count > 0:
+                        video_sr = _build_rtcp_sr(
+                            ssrc=self._video_ssrc,
+                            ntp_secs=ntp_secs,
+                            ntp_frac=ntp_frac,
+                            rtp_ts=self._last_video_rtp_ts,
+                            pkt_count=self._video_pkt_count,
+                            octet_count=self._video_octet_count,
+                        )
+                        self._broadcast_rtcp(video_sr, is_video=True)
 
-                    audio_sr = _build_rtcp_sr(
-                        ssrc=self._audio_ssrc,
-                        ntp_secs=ntp_secs,
-                        ntp_frac=ntp_frac,
-                        rtp_ts=self._last_audio_rtp_ts,
-                        pkt_count=self._audio_pkt_count,
-                        octet_count=self._audio_octet_count,
-                    )
-                    self._broadcast_rtcp(audio_sr, is_video=False)
+                    if self._audio_pkt_count > 0:
+                        audio_sr = _build_rtcp_sr(
+                            ssrc=self._audio_ssrc,
+                            ntp_secs=ntp_secs,
+                            ntp_frac=ntp_frac,
+                            rtp_ts=self._last_audio_rtp_ts,
+                            pkt_count=self._audio_pkt_count,
+                            octet_count=self._audio_octet_count,
+                        )
+                        self._broadcast_rtcp(audio_sr, is_video=False)
 
                 await asyncio.sleep(_RTCP_SR_INTERVAL_S)
 
