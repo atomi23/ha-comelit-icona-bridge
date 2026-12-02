@@ -148,6 +148,7 @@ class LocalRtspServer:
         self._bind_port = port
         self._rtsp_port: int = 0
         self._server: asyncio.Server | None = None
+        self._client_writers: set[asyncio.StreamWriter] = set()
 
         # Incoming media queues — attached to rtp_receiver via attach_rtsp_queues.
         # Video queue carries (device_rtp_timestamp, nal_bytes) tuples so the
@@ -299,6 +300,9 @@ class LocalRtspServer:
 
         if self._server:
             self._server.close()
+            for writer in self._client_writers:
+                # A client that isn't reading can leave RTP buffered indefinitely.
+                writer.transport.abort()
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
             self._server = None
@@ -432,17 +436,18 @@ class LocalRtspServer:
         client_host = peer[0] if peer else "unknown"
         _LOGGER.debug("RTSP client connected from %s", client_host)
 
-        # Disable Nagle's algorithm — send RTP packets immediately
-        # instead of batching them (adds up to 40ms latency per packet)
-        sock = writer.get_extra_info("socket")
-        if sock is not None:
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-
         # Per-client state — independent of every other connection
         client = _TcpClient(writer=writer)
         registered = False
+        self._client_writers.add(writer)
 
         try:
+            # Disable Nagle's algorithm — send RTP packets immediately
+            # instead of batching them (adds up to 40ms latency per packet)
+            sock = writer.get_extra_info("socket")
+            if sock is not None:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
             while self._running:
                 if registered:
                     parsed = await self._read_playing_request(reader, client)
@@ -526,8 +531,12 @@ class LocalRtspServer:
                     client_host,
                     len(self._active_clients),
                 )
-            with contextlib.suppress(Exception):
-                writer.close()
+            try:
+                with contextlib.suppress(Exception):
+                    writer.close()
+                    await writer.wait_closed()
+            finally:
+                self._client_writers.discard(writer)
 
     def _remove_client(self, client: _TcpClient) -> None:
         if self._udp_client is client:
