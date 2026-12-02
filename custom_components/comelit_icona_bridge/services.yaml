@@ -1,0 +1,28 @@
+start_preview:
+  name: Start hourly preview
+  description: Start video and return its session ID, or skip if video is already active.
+  fields:
+    button_entity:
+      name: ICONA Bridge start button
+      required: true
+      selector:
+        entity:
+          domain: button
+          integration: comelit_icona_bridge
+
+stop_preview:
+  name: Stop hourly preview
+  description: Stop video only if the supplied preview session is still current.
+  fields:
+    button_entity:
+      name: ICONA Bridge stop button
+      required: true
+      selector:
+        entity:
+          domain: button
+          integration: comelit_icona_bridge
+    session_id:
+      name: Preview session ID
+      required: true
+      selector:
+        text:

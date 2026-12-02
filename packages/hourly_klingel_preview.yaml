@@ -9,12 +9,12 @@
 #        mkdir -p /media/comelit_icona
 #   4. Check Configuration → Restart (or Developer tools → YAML → Check + Reload automations)
 #
+# Requires the add-on and companion integration with preview actions.
 # Or use the blueprint: blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml
 #
 # Behaviour:
-#   Every hour: press Start Klingelvideo → wait a few seconds for RTP → camera.snapshot
-#   to /media → press Stop Klingelvideo. Outdoor IR/white LEDs turn on only for that
-#   short window (expect a brief blink each hour), then go off with /stop.
+#   Every hour: start a preview → wait a few seconds for RTP → camera.snapshot
+#   to /media → stop that session. Skip the preview if video is already active.
 #
 # Adjust entity_ids if you renamed the companion entities.
 
@@ -35,9 +35,12 @@ automation:
     condition: []
     action:
       # 1) Start outbound video (panel outdoor LEDs may turn on here)
-      - service: button.press
-        target:
-          entity_id: button.comelit_icona_bridge_start_klingelvideo
+      - service: comelit_icona_bridge.start_preview
+        data:
+          button_entity: button.comelit_icona_bridge_start_klingelvideo
+        response_variable: preview
+      - condition: template
+        value_template: "{{ preview.session_id is not none }}"
 
       # 2) Wait for RTSP / first frames (keep as short as practical; raise if snapshots are black)
       - delay:
@@ -59,9 +62,10 @@ automation:
       #   # → write to /media/comelit_icona/klingel_preview.jpg
 
       # 4) Stop video ASAP so outdoor LEDs turn off
-      - service: button.press
-        target:
-          entity_id: button.comelit_icona_bridge_stop_klingelvideo
+      - service: comelit_icona_bridge.stop_preview
+        data:
+          button_entity: button.comelit_icona_bridge_stop_klingelvideo
+          session_id: "{{ preview.session_id }}"
 
 # Optional helpers (uncomment if you want a tunable wait from the UI):
 # input_number:

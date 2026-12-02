@@ -94,6 +94,7 @@ class IconaBridgeService:
         self.device_config = None
         self.rtsp: LocalRtspServer | None = None
         self.session: VideoCallSession | None = None
+        self._preview_session_id: str | None = None
         self._session_ring: tuple[str, int] | None = None
         self._session_cleanup: asyncio.Task[None] | None = None
         self._vip: VipEventListener | None = None
@@ -359,7 +360,7 @@ class IconaBridgeService:
             self._record_event("reconnected")
             delay = RECONNECT_MIN_DELAY
 
-    async def start_video(self) -> dict[str, Any]:
+    async def start_video(self, *, preview: bool = False) -> dict[str, Any]:
         """Outbound live view (HA-initiated, no doorbell ring required)."""
         async with self._session_lock:
             if self.connected and self.session and self.session.active:
@@ -400,11 +401,15 @@ class IconaBridgeService:
                 await session.stop(reason="TCP disconnected")
                 raise ComelitError("tcp_disconnected")
             self.session = session
+            self._preview_session_id = str(uuid4()) if preview else None
             self._session_ring = None
             self.last_error = None
             self._record_event("video_started", mode="outbound")
             LOG.info("Video session started → %s", self.rtsp_url)
-            return {"ok": True, **self.status}
+            result = {"ok": True, **self.status}
+            if preview:
+                result["session_id"] = self._preview_session_id
+            return result
 
     async def start_inbound(self, entrance_addr: str | None = None, ring_ts: int | None = None) -> dict[str, Any]:
         """Passive inbound video after a doorbell ring (other phones still ring)."""
@@ -443,6 +448,7 @@ class IconaBridgeService:
                 await session.stop(reason="TCP disconnected")
                 raise ComelitError("tcp_disconnected")
             self.session = session
+            self._preview_session_id = None
             self._set_rtsp_ready(session.active)
             self._session_ring = (entrance_addr, ring_ts)
             self.last_error = None
@@ -531,6 +537,7 @@ class IconaBridgeService:
         self._set_rtsp_ready(False)
         self._clear_ring(self._session_ring)
         self.session = None
+        self._preview_session_id = None
         self._session_ring = None
         return session
 
@@ -552,8 +559,10 @@ class IconaBridgeService:
         except Exception:  # noqa: BLE001
             LOG.exception("Failed to resume VIP listener after video")
 
-    async def stop_video(self) -> dict[str, Any]:
+    async def stop_video(self, *, preview_session_id: str | None = None) -> dict[str, Any]:
         async with self._session_lock:
+            if preview_session_id is not None and preview_session_id != self._preview_session_id:
+                return {"ok": True, **self.status}
             session = self._detach_session()
             if session is not None:
                 await session.stop()
@@ -623,9 +632,9 @@ def build_app(svc: IconaBridgeService) -> web.Application:
             "ringing": svc._ringing,
         })
 
-    async def start(_: web.Request) -> web.Response:
+    async def start(request: web.Request) -> web.Response:
         try:
-            result = await svc.start_video()
+            result = await svc.start_video(preview=request.path == "/preview/start")
             return web.json_response(result)
         except ComelitError as exc:
             svc.last_error = str(exc)
@@ -635,6 +644,12 @@ def build_app(svc: IconaBridgeService) -> web.Application:
     async def stop(_: web.Request) -> web.Response:
         result = await svc.stop_video()
         return web.json_response(result)
+
+    async def stop_preview(request: web.Request) -> web.Response:
+        session_id = request.query.get("session_id")
+        if not session_id:
+            raise web.HTTPBadRequest()
+        return web.json_response(await svc.stop_video(preview_session_id=session_id))
 
     async def answer(_: web.Request) -> web.Response:
         try:
@@ -664,6 +679,8 @@ def build_app(svc: IconaBridgeService) -> web.Application:
     app.router.add_get("/events", events)
     app.router.add_post("/start", start)
     app.router.add_post("/stop", stop)
+    app.router.add_post("/preview/start", start)
+    app.router.add_post("/preview/stop", stop_preview)
     app.router.add_post("/answer", answer)
     app.router.add_post("/door", door)
     app.router.add_get("/start", start)

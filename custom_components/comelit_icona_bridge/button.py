@@ -55,28 +55,37 @@ class IconaApiButton(ButtonEntity):
 
     async def async_press(self) -> None:
         """POST control endpoint on the add-on."""
-        api = self._entry.data[CONF_API_URL].rstrip("/")
-        session = async_get_clientsession(self.hass)
-        try:
-            async with session.post(f"{api}/{self._path}", timeout=aiohttp.ClientTimeout(total=45)) as resp:
-                body = await resp.text()
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="request_failed",
-                translation_placeholders={"action": self._path, "error": str(err) or type(err).__name__},
-            ) from err
-        if resp.status >= 400:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="request_rejected",
-                translation_placeholders={
-                    "action": self._path,
-                    "status": str(resp.status),
-                    "error": error_detail(body),
-                },
-            )
+        await async_post_control(self.hass, self._entry.data[CONF_API_URL], self._path)
         _LOGGER.info("ICONA bridge /%s ok", self._path)
+
+
+async def async_post_control(
+    hass: HomeAssistant, api: str, path: str, *, params: dict[str, str] | None = None
+) -> str:
+    """POST to the add-on's control API and return the response body."""
+    session = async_get_clientsession(hass)
+    try:
+        async with session.post(
+            f"{api.rstrip('/')}/{path}", params=params, timeout=aiohttp.ClientTimeout(total=45)
+        ) as resp:
+            body = await resp.text()
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="request_failed",
+            translation_placeholders={"action": path, "error": str(err) or type(err).__name__},
+        ) from err
+    if resp.status >= 400:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="request_rejected",
+            translation_placeholders={
+                "action": path,
+                "status": str(resp.status),
+                "error": error_detail(body),
+            },
+        )
+    return body
 
 
 def error_detail(body: str) -> str:
