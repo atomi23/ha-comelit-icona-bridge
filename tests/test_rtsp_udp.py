@@ -96,6 +96,29 @@ class RtspUdpTests(unittest.IsolatedAsyncioTestCase):
     async def test_udp_rtp_stops_after_disconnect(self):
         await self.assert_udp_target_cleared(teardown=False)
 
+    async def test_udp_video_rtp_waits_for_own_play(self):
+        self.server.mark_ready()
+        for already_playing in (False, True):
+            with self.subTest(already_playing=already_playing):
+                video = self.udp_socket()
+                connection = await self.connect()
+                port = video.getsockname()[1]
+                response = await self.request(
+                    connection, "SETUP", 1, "/video",
+                    f"Transport: RTP/AVP;unicast;client_port={port}-{port + 1}\r\n",
+                )
+                session = next(line.decode() + "\r\n" for line in response.split(b"\r\n") if line.startswith(b"Session: "))
+                await self.feed_video(b"\x65before-play")
+                try:
+                    before_play = video.recv(2048)[12:]
+                except BlockingIOError:
+                    before_play = None
+
+                await self.request(connection, "PLAY", 2, headers=session)
+                await self.feed_video(b"\x65after-play")
+                self.assertEqual(video.recv(2048)[12:], b"\x65after-play")
+                self.assertIsNone(before_play, "video RTP reached the UDP socket before PLAY")
+
     async def test_old_udp_client_teardown_preserves_new_target(self):
         self.server.mark_ready()
         old_connection, old_session = await self.play(self.udp_socket(), self.udp_socket())
