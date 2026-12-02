@@ -34,12 +34,16 @@ Copy `packages/hourly_klingel_preview.yaml` into `config/packages/`, create `/me
 
 Copy the blueprint file into `config/blueprints/automation/comelit_icona_bridge/`, create `/media/comelit_icona/` (as for the package), then **Settings → Automations & scenes → Create automation** and pick **ICONA hourly Klingel preview**.
 
-## LED behaviour
+## Preview flow and LED behaviour
 
-Each hourly run: **Start** → ~4s settle → **snapshot** → **Stop**. Outdoor IR/white LEDs may **blink briefly** once per hour. That is expected. If the blink is too long, lower settle seconds (blueprint input / edit the package delay); if snapshots are black, raise slightly (e.g. 5–6s).
+The package and blueprint require an add-on and companion integration that support the preview actions. If a video session is already active when the run starts, the automation skips the preview: it does not take a snapshot or stop the running session.
 
-The package and blueprint use `continue_on_error: true` on `camera.snapshot` so Stop still runs after a failed snapshot. Companion buttons show an HA error if the bridge call fails.
+Otherwise, `comelit_icona_bridge.start_preview` starts a video session and returns its session ID. The automation waits 4 s by default, saves a snapshot, and passes the same ID to `comelit_icona_bridge.stop_preview`. The bridge stops only the session started by that run, and only if it is still active. If that session has already ended or another session is now active, the preview stop does nothing. The manual Start / Stop buttons are unchanged.
+
+Outdoor IR/white LEDs may **blink briefly** during a preview run. If the blink is too long, shorten the wait (blueprint input / edit the package delay); if snapshots are black, increase it slightly (e.g. 5–6 s).
+
+The package and blueprint use `continue_on_error: true` on `camera.snapshot` so the session-scoped stop is still called after a failed snapshot. If the bridge call fails, the preview action reports an error in Home Assistant.
 
 ## Optional go2rtc frame
 
-If you already run AlexxIT go2rtc with `comelit_icona` (see [`go2rtc-comelit-icona.yaml`](go2rtc-comelit-icona.yaml)), you can grab a JPEG via go2rtc’s frame API instead of `camera.snapshot` after `/start`. The package comments show where to swap that in. This updates only the file, not the companion camera’s cached still; use a media/file picture card to display it (see the commented example in `dashboards/kuechen-panel-example.yaml`). You still must **Stop** promptly so LEDs turn off.
+If you already run AlexxIT go2rtc with `comelit_icona` (see [`go2rtc-comelit-icona.yaml`](go2rtc-comelit-icona.yaml)), you can grab a JPEG via go2rtc’s frame API instead of `camera.snapshot` after starting the preview. The package comments show where to swap that in. This updates only the file, not the companion camera’s cached still; use a media/file picture card to display it (see the commented example in `dashboards/kuechen-panel-example.yaml`). Keep the session ID check and the subsequent call to `stop_preview` with that same ID; do not replace it with a manual stop.

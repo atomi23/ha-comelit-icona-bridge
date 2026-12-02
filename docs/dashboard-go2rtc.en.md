@@ -25,4 +25,6 @@ homeassistant:
   packages: !include_dir_named packages
 ```
 
-Copy [`packages/hourly_klingel_preview.yaml`](../packages/hourly_klingel_preview.yaml) into `config/packages/`, ensure `/media/comelit_icona/` exists, reload automations. Or import the blueprint from [`blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml`](../blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml). Expect a **brief outdoor LED blink** once per hour during start→snapshot→stop.
+Copy [`packages/hourly_klingel_preview.yaml`](../packages/hourly_klingel_preview.yaml) into `config/packages/`, ensure `/media/comelit_icona/` exists, reload automations. Or import the blueprint from [`blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml`](../blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml).
+
+If video is already active, the preview is skipped. Otherwise, the **outdoor LEDs may blink briefly** while the automation takes a snapshot. The automation then stops only the session it started, if that session is still active.
