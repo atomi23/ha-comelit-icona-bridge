@@ -5,17 +5,21 @@
 #   → Settings → Automations → Create automation → use this blueprint
 #   Or import from the GitHub raw URL of this file.
 #
-# Expect a brief outdoor LED blink once per hour while start→snapshot→stop runs.
+# Outdoor LEDs may blink briefly when the automation starts a preview session.
 
 blueprint:
   name: ICONA hourly Klingel preview
   description: >-
-    Every hour: start a preview → wait → camera.snapshot to media → stop that
-    session. Skips the preview if video is already active. Requires the add-on
-    and companion integration with preview actions.
-    Keeps the outdoor LED-on window short (brief blink expected). Use Lovelace
-    picture-entity with camera_view auto (not live) so the dashboard does not
-    leave video/LEDs on.
+    DE: Nimmt stündlich ein Standbild auf, sofern noch kein Video läuft. Stoppt
+    danach nur die selbst gestartete Sitzung, falls sie noch läuft. Die
+    Außen-LEDs können kurz aufleuchten. Benötigt Add-on und Begleitintegration
+    mit Vorschauaktionen. In Lovelace für picture-entity camera_view auto
+    (nicht live) verwenden.
+
+    EN: Takes an hourly snapshot if no video is already active. Stops only the
+    session it started, if that session is still active. The outdoor LEDs may
+    blink briefly. Requires the add-on and companion integration with preview
+    actions. In Lovelace, use camera_view auto (not live) for picture-entity.
   domain: automation
   source_url: https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml
   input:

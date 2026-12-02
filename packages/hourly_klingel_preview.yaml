@@ -13,8 +13,8 @@
 # Or use the blueprint: blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml
 #
 # Behaviour:
-#   Every hour: start a preview → wait a few seconds for RTP → camera.snapshot
-#   to /media → stop that session. Skip the preview if video is already active.
+#   Skip if video is already active. Otherwise, start a preview → wait a few
+#   seconds for RTP → camera.snapshot to /media → stop only that session.
 #
 # Adjust entity_ids if you renamed the companion entities.
 
@@ -22,9 +22,16 @@ automation:
   - id: comelit_icona_hourly_klingel_preview
     alias: ICONA hourly Klingel preview (short LED window)
     description: >-
-      PN-32: refresh a still preview once per hour. Starts ICONA video only long
-      enough to grab one frame, then stops — outdoor LEDs should blink briefly,
-      not stay on. Lovelace should use picture-entity camera_view auto (not live).
+      DE: Nimmt stündlich ein Standbild auf, sofern noch kein Video läuft. Stoppt
+      danach nur die selbst gestartete Sitzung, falls sie noch läuft. Die
+      Außen-LEDs können kurz aufleuchten. Benötigt Add-on und Begleitintegration
+      mit Vorschauaktionen. In Lovelace für picture-entity camera_view auto
+      (nicht live) verwenden.
+
+      EN: Takes an hourly snapshot if no video is already active. Stops only the
+      session it started, if that session is still active. The outdoor LEDs may
+      blink briefly. Requires the add-on and companion integration with preview
+      actions. In Lovelace, use camera_view auto (not live) for picture-entity.
     mode: single
     max_exceeded: silent
     trigger:
@@ -61,7 +68,7 @@ automation:
       #   # or: shell_command / curl http://127.0.0.1:1984/api/frame.jpeg?src=comelit_icona
       #   # → write to /media/comelit_icona/klingel_preview.jpg
 
-      # 4) Stop video ASAP so outdoor LEDs turn off
+      # 4) Stop the preview session if it is still current
       - service: comelit_icona_bridge.stop_preview
         data:
           button_entity: button.comelit_icona_bridge_stop_klingelvideo

@@ -34,12 +34,16 @@ homeassistant:
 
 Die Blaupausendatei nach `config/blueprints/automation/comelit_icona_bridge/` kopieren, `/media/comelit_icona/` anlegen (wie beim Paket), dann unter **Einstellungen → Automationen & Szenen → Automation erstellen** die Blaupause **ICONA hourly Klingel preview** auswählen.
 
-## LED-Verhalten
+## Ablauf und LED-Verhalten
 
-Jeder stündliche Durchlauf: **Start** → ca. 4 s warten → **Standbild** → **Stop**. Die IR-/Weißlicht-LEDs außen können einmal pro Stunde **kurz aufleuchten**. Das ist zu erwarten. Leuchten sie zu lange, die Wartezeit verkürzen (Eingabe der Blaupause / Verzögerung im Paket bearbeiten); bei schwarzen Standbildern leicht erhöhen (z. B. auf 5–6 s).
+Paket und Blaupause benötigen ein Add-on und eine Begleitintegration, die die Vorschauaktionen unterstützen. Läuft beim Start des Durchlaufs bereits eine Videositzung, überspringt die Automation die Vorschau: Sie nimmt kein Standbild auf und stoppt die laufende Sitzung nicht.
 
-Paket und Blaupause verwenden bei `camera.snapshot` die Einstellung `continue_on_error: true`, damit Stop auch nach einem fehlgeschlagenen Standbild ausgeführt wird. Die Tasten der Begleitintegration zeigen einen HA-Fehler an, wenn der Aufruf der Bridge fehlschlägt.
+Andernfalls startet `comelit_icona_bridge.start_preview` eine Videositzung und liefert deren Sitzungs-ID. Die Automation wartet standardmäßig 4 s, speichert ein Standbild und übergibt dieselbe ID an `comelit_icona_bridge.stop_preview`. Die Bridge stoppt nur die von diesem Durchlauf gestartete Sitzung, sofern sie noch aktiv ist. Ist sie bereits beendet oder läuft inzwischen eine andere Sitzung, bewirkt der Vorschau-Stopp nichts. Die manuellen Start-/Stop-Tasten bleiben unverändert.
+
+Die IR-/Weißlicht-LEDs außen können bei einem Vorschau-Durchlauf **kurz aufleuchten**. Leuchten sie zu lange, die Wartezeit verkürzen (Eingabe der Blaupause / Verzögerung im Paket bearbeiten); bei schwarzen Standbildern leicht erhöhen (z. B. auf 5–6 s).
+
+Paket und Blaupause verwenden bei `camera.snapshot` die Einstellung `continue_on_error: true`, damit der sitzungsgebundene Stopp auch nach einem fehlgeschlagenen Standbild aufgerufen wird. Schlägt der Aufruf der Bridge fehl, meldet die Vorschauaktion einen Fehler in Home Assistant.
 
 ## Optionales go2rtc-Standbild
 
-Wenn AlexxIT go2rtc bereits mit `comelit_icona` läuft (siehe [`go2rtc-comelit-icona.yaml`](go2rtc-comelit-icona.yaml)), lässt sich nach `/start` statt `camera.snapshot` eine JPEG-Datei über die Frame-API von go2rtc abrufen. Die Kommentare im Paket zeigen die Austauschstelle. Das aktualisiert nur die Datei, nicht das zwischengespeicherte Standbild der Begleitkamera; zur Anzeige eine Medien-/Datei-Bildkarte verwenden (siehe auskommentiertes Beispiel in `dashboards/kuechen-panel-example.yaml`). Weiterhin umgehend **Stop** ausführen, damit die LEDs ausgehen.
+Wenn AlexxIT go2rtc bereits mit `comelit_icona` läuft (siehe [`go2rtc-comelit-icona.yaml`](go2rtc-comelit-icona.yaml)), lässt sich nach dem Vorschau-Start statt `camera.snapshot` eine JPEG-Datei über die Frame-API von go2rtc abrufen. Die Kommentare im Paket zeigen die Austauschstelle. Das aktualisiert nur die Datei, nicht das zwischengespeicherte Standbild der Begleitkamera; zur Anzeige eine Medien-/Datei-Bildkarte verwenden (siehe auskommentiertes Beispiel in `dashboards/kuechen-panel-example.yaml`). Die Prüfung der Sitzungs-ID und den anschließenden Aufruf von `stop_preview` mit derselben ID beibehalten; nicht durch den manuellen Stopp ersetzen.

@@ -25,4 +25,6 @@ homeassistant:
   packages: !include_dir_named packages
 ```
 
-[`packages/hourly_klingel_preview.yaml`](../packages/hourly_klingel_preview.yaml) nach `config/packages/` kopieren, sicherstellen, dass `/media/comelit_icona/` existiert, und Automationen neu laden. Alternativ die Blaupause aus [`blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml`](../blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml) importieren. Beim Ablauf Start→Standbild→Stop ist einmal pro Stunde ein **kurzes Aufleuchten der Außen-LEDs** zu erwarten.
+[`packages/hourly_klingel_preview.yaml`](../packages/hourly_klingel_preview.yaml) nach `config/packages/` kopieren, sicherstellen, dass `/media/comelit_icona/` existiert, und Automationen neu laden. Alternativ die Blaupause aus [`blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml`](../blueprints/automation/comelit_icona_bridge/hourly_klingel_preview.yaml) importieren.
+
+Läuft bereits Video, wird die Vorschau übersprungen. Andernfalls können die **Außen-LEDs kurz aufleuchten**, während die Automation ein Standbild aufnimmt. Sie stoppt anschließend nur die Sitzung, die sie selbst gestartet hat, sofern diese noch aktiv ist.
