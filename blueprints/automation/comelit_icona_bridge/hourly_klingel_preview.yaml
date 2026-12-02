@@ -10,7 +10,9 @@
 blueprint:
   name: ICONA hourly Klingel preview
   description: >-
-    Every hour: Start Klingelvideo → wait → camera.snapshot to media → Stop.
+    Every hour: start a preview → wait → camera.snapshot to media → stop that
+    session. Skips the preview if video is already active. Requires the add-on
+    and companion integration with preview actions.
     Keeps the outdoor LED-on window short (brief blink expected). Use Lovelace
     picture-entity with camera_view auto (not live) so the dashboard does not
     leave video/LEDs on.
@@ -22,12 +24,14 @@ blueprint:
       selector:
         entity:
           domain: button
+          integration: comelit_icona_bridge
       default: button.comelit_icona_bridge_start_klingelvideo
     stop_button:
       name: Stop Klingelvideo button
       selector:
         entity:
           domain: button
+          integration: comelit_icona_bridge
       default: button.comelit_icona_bridge_stop_klingelvideo
     camera_entity:
       name: Klingelkamera
@@ -67,9 +71,12 @@ trigger:
     seconds: "0"
 
 action:
-  - service: button.press
-    target:
-      entity_id: !input start_button
+  - service: comelit_icona_bridge.start_preview
+    data:
+      button_entity: !input start_button
+    response_variable: preview
+  - condition: template
+    value_template: "{{ preview.session_id is not none }}"
   - delay:
       seconds: !input settle_seconds
   - service: camera.snapshot
@@ -78,6 +85,7 @@ action:
       entity_id: !input camera_entity
     data:
       filename: !input snapshot_path
-  - service: button.press
-    target:
-      entity_id: !input stop_button
+  - service: comelit_icona_bridge.stop_preview
+    data:
+      button_entity: !input stop_button
+      session_id: "{{ preview.session_id }}"
