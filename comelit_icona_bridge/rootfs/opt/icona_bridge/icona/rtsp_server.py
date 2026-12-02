@@ -845,7 +845,7 @@ class LocalRtspServer:
             )
 
         # UDP fallback — single client (last SETUP wins)
-        if self._udp_host:
+        if self._udp_host and self._udp_client in self._active_clients:
             port = self._udp_video_port if is_video else self._udp_audio_port
             sock = self._video_sock if is_video else self._audio_sock
             if port and sock:
