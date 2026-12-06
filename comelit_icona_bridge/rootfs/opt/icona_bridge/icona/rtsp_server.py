@@ -43,6 +43,8 @@ import time
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_RTP_PAYLOAD = 1400  # bytes — safe MTU headroom
+# Allow keyframe bursts and short stalls (~0.9 s queued at 4.8 Mbit/s).
+_MAX_TCP_BACKLOG_BYTES = 512 * 1024
 _RTSP_METHODS = "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"
 
 # RTCP — seconds between 1900-01-01 (NTP epoch) and 1970-01-01 (Unix epoch).
@@ -814,35 +816,44 @@ class LocalRtspServer:
             with contextlib.suppress(Exception):
                 client.writer.write(struct.pack("!BBH", 0x24, client.audio_ch + 1, len(sr)) + sr)
 
-    def _broadcast_rtp(self, pkt: bytes, is_video: bool) -> None:
-        """Send one RTP packet to every registered TCP client + UDP client.
-
-        Dead clients (writer closing, broken pipe, etc.) are removed from
-        the active list so we don't keep writing into a closed socket and
-        leaking error log spam every 20ms.
-        """
-        self._first_media_event.set()
-        dead: list[_TcpClient] = []
+    def _broadcast_tcp(self, pkt: bytes, is_video: bool, *, rtcp: bool = False) -> None:
+        """Send interleaved media without waiting on any individual viewer."""
+        frame_size = 4 + len(pkt)
+        channel_offset = 1 if rtcp else 0
         for c in list(self._active_clients):
             ch = c.video_ch if is_video else c.audio_ch
             if ch is None:
                 continue
-            if c.writer.is_closing():
-                dead.append(c)
-                continue
-            try:
-                c.writer.write(struct.pack("!BBH", 0x24, ch, len(pkt)) + pkt)
-            except Exception:
-                dead.append(c)
+            if not c.writer.is_closing():
+                transport = c.writer.transport
+                buffered = transport.get_write_buffer_size()
+                if buffered + frame_size > _MAX_TCP_BACKLOG_BYTES:
+                    self._remove_client(c)
+                    transport.abort()
+                    _LOGGER.info(
+                        "Removed stalled RTSP client (TCP backlog %d B + frame %d B) [%d remain]",
+                        buffered,
+                        frame_size,
+                        len(self._active_clients),
+                    )
+                    continue
+                try:
+                    c.writer.write(struct.pack("!BBH", 0x24, ch + channel_offset, len(pkt)) + pkt)
+                except Exception:
+                    pass
+                else:
+                    continue
 
-        for c in dead:
             self._remove_client(c)
             with contextlib.suppress(Exception):
                 c.writer.close()
-            _LOGGER.info(
-                "Removed dead RTSP client [%d remain]",
-                len(self._active_clients),
-            )
+            if not rtcp:
+                _LOGGER.info("Removed dead RTSP client [%d remain]", len(self._active_clients))
+
+    def _broadcast_rtp(self, pkt: bytes, is_video: bool) -> None:
+        """Send one RTP packet to every registered TCP client + UDP client."""
+        self._first_media_event.set()
+        self._broadcast_tcp(pkt, is_video)
 
         # UDP fallback — single client (last SETUP wins)
         if self._udp_host and self._udp_client in self._active_clients:
@@ -1153,23 +1164,7 @@ class LocalRtspServer:
         We reuse the existing RTP socket as the source; clients accept
         RTCP from the RTP source port in practice.
         """
-        dead: list[_TcpClient] = []
-        for c in self._active_clients:
-            ch = c.video_ch if is_video else c.audio_ch
-            if ch is None:
-                continue
-            if c.writer.is_closing():
-                dead.append(c)
-                continue
-            try:
-                c.writer.write(struct.pack("!BBH", 0x24, ch + 1, len(pkt)) + pkt)
-            except Exception:
-                dead.append(c)
-
-        for c in dead:
-            self._remove_client(c)
-            with contextlib.suppress(Exception):
-                c.writer.close()
+        self._broadcast_tcp(pkt, is_video, rtcp=True)
 
         if self._udp_host:
             port = self._udp_video_port if is_video else self._udp_audio_port
