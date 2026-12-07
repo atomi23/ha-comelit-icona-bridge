@@ -42,6 +42,8 @@ Otherwise, `comelit_icona_bridge.start_preview` starts a video session and retur
 
 Outdoor IR/white LEDs may **blink briefly** during a preview run. If the blink is too long, shorten the wait (blueprint input / edit the package delay); if snapshots are black, increase it slightly (e.g. 5–6 s).
 
+The wait counts from the `start_preview` response. The bridge answers once signaling is up and the first video packet has arrived — at the latest after `video_ready_timeout` (default 6 s, see [Options](options.en.md#slow-devices-eg-icona-extender)). On slow devices such as an ICONA extender a start can take 20–30 s in total; raise `video_ready_timeout` first rather than only the automation's wait. If the log says `Media arrived late: first video …s after signaling`, set `video_ready_timeout` to at least that value. If you call `POST /start` directly and then grab frames from go2rtc, give `/start` an HTTP timeout of at least 45 s.
+
 The package and blueprint use `continue_on_error: true` on `camera.snapshot` so the session-scoped stop is still called after a failed snapshot. If the bridge call fails, the preview action reports an error in Home Assistant.
 
 ## Optional go2rtc frame

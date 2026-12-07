@@ -1,5 +1,5 @@
 name: Comelit ICONA Bridge
-version: 0.3.4
+version: 0.3.5
 slug: comelit_icona_bridge
 description: >-
   Local ICONA session bridge for Comelit WiFi video door panels (6741W/6701W
@@ -37,6 +37,9 @@ options:
   auto_start_on_ring: true
   enable_vip_listener: true
   model: "6741W"
+  video_response_timeout: 5
+  video_ready_timeout: 6
+  video_start_retries: 1
 schema:
   host: str
   port: port
@@ -50,4 +53,7 @@ schema:
   auto_start_on_ring: bool
   enable_vip_listener: bool
   model: str
+  video_response_timeout: "float(1,30)?"
+  video_ready_timeout: "float(1,30)?"
+  video_start_retries: "int(0,3)?"
 # No prebuilt `image:` — Supervisor builds from this Dockerfile (local add-on repo).

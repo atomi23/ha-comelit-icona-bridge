@@ -94,8 +94,10 @@ class IconaBridgeCamera(Camera):
     async def _start_video(self) -> None:
         session = async_get_clientsession(self.hass)
         try:
+            # 45 s like the buttons: a slow panel plus one reconnect-and-retry
+            # in the add-on can take longer than 30 s.
             async with session.post(
-                f"{self._api}/start", timeout=aiohttp.ClientTimeout(total=30)
+                f"{self._api}/start", timeout=aiohttp.ClientTimeout(total=45)
             ) as resp:
                 if resp.status >= 400:
                     body = await resp.text()

@@ -42,6 +42,8 @@ Andernfalls startet `comelit_icona_bridge.start_preview` eine Videositzung und l
 
 Die IR-/Weißlicht-LEDs außen können bei einem Vorschau-Durchlauf **kurz aufleuchten**. Leuchten sie zu lange, die Wartezeit verkürzen (Eingabe der Blaupause / Verzögerung im Paket bearbeiten); bei schwarzen Standbildern leicht erhöhen (z. B. auf 5–6 s).
 
+Die Wartezeit zählt ab der Antwort von `start_preview`. Die Bridge antwortet erst, wenn die Signalisierung steht und das erste Videopaket da ist – höchstens aber nach `video_ready_timeout` (Standard 6 s, siehe [Optionen](options.md#langsame-geräte-z-b-icona-extender)). Bei langsamen Geräten wie einem ICONA-Extender kann ein Start insgesamt 20–30 s dauern; dann zuerst `video_ready_timeout` erhöhen statt nur die Wartezeit der Automation. Meldet das Log `Media arrived late: first video …s after signaling`, sollte `video_ready_timeout` mindestens diesen Wert haben. Wer statt `start_preview` direkt `POST /start` aufruft und danach Bilder über go2rtc holt, braucht ein HTTP-Timeout von mindestens 45 s für `/start`.
+
 Paket und Blaupause verwenden bei `camera.snapshot` die Einstellung `continue_on_error: true`, damit der sitzungsgebundene Stopp auch nach einem fehlgeschlagenen Standbild aufgerufen wird. Schlägt der Aufruf der Bridge fehl, meldet die Vorschauaktion einen Fehler in Home Assistant.
 
 ## Optionales go2rtc-Standbild

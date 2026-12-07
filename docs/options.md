@@ -13,6 +13,15 @@
 | `enable_vip_listener` | CTPP für Klingelereignisse offen halten (Standard true) |
 | `auto_start_on_ring` | Bei Klingeln eingehendes Video starten (Standard true) |
 | `model` | `6741W` |
+| `video_response_timeout` | Sekunden, die beim Videostart auf jede Signalisierungsantwort des Panels gewartet wird (Standard `5`, 1–30) |
+| `video_ready_timeout` | Sekunden, die `/start` nach erfolgreicher Signalisierung auf das erste Videopaket wartet (Standard `6`, 1–30) |
+| `video_start_retries` | Wiederholungen, wenn die TCP-Verbindung während des Videostarts abreißt (Standard `1`, 0–3) |
+
+#### Langsame Geräte (z. B. ICONA-Extender)
+
+Manche Installationen – etwa ein 6741W hinter einem ICONA-Extender – brauchen für TCP-Verbindungsaufbau und HTTP mehrere Sekunden und trennen die Verbindung regelmäßig. Steht im Add-on-Log `Codec exchange did not reach call-accepted state` oder `No media received within …`, `video_response_timeout` z. B. auf `8` und `video_ready_timeout` auf `12` erhöhen. Kommt das Bild nur verspätet, meldet das Log zusätzlich `Media arrived late: first video …s after signaling` – der Wert zeigt, wie hoch `video_ready_timeout` sein sollte. `video_ready_timeout` nicht über ca. `15` setzen: Die Kamera der Begleitintegration wartet höchstens 30 s auf `/start`.
+
+Reißt die TCP-Verbindung während des Starts ab, bricht die Bridge sofort ab (statt 30 s auf einen Kanal zu warten), verbindet neu und versucht es `video_start_retries`-mal erneut – aber nur, wenn der erste Versuch innerhalb von 10 s gescheitert ist. Öffnet das Panel einen Kanal 30 s lang nicht, obwohl die Verbindung noch steht, wird die Verbindung neu aufgebaut, aber nicht sofort wiederholt. Die Fehlermeldung von `/start` nennt jetzt die Ursache, z. B. `video_call_failed: Timeout waiting for channel RTPC to open`.
 
 Die Add-on-Optionen `api_port` und `rtsp_port` legen fest, auf welchen Ports die Bridge lauscht. Die URLs, über die Home Assistant die Bridge erreicht, änderst du separat in der Begleitintegration: [Bridge-URLs ändern](installation.md#bridge-urls-ändern).
 

@@ -51,6 +51,10 @@ class IconaBridgeClient:
         self._push_callback: Callable[[dict[str, Any]], None] | None = None
         self._connected = False
         self._disconnect_callback: Callable[[], None] | None = None
+        # Set when the current TCP connection is gone (EOF, reset, 120s
+        # silence, disconnect()). Pending channel opens wait on it so they
+        # fail at once instead of sitting out READ_TIMEOUT on a dead socket.
+        self._connection_lost = asyncio.Event()
 
     @property
     def connected(self) -> bool:
@@ -85,6 +89,7 @@ class IconaBridgeClient:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
 
         self._connected = True
+        self._connection_lost = asyncio.Event()
         self._receive_task = asyncio.create_task(self._receive_loop())
         _LOGGER.debug("Connected to %s:%s", self.host, self.port)
 
@@ -95,6 +100,7 @@ class IconaBridgeClient:
         shutdown without risking a 30-40s hang on a dead socket.
         """
         self._connected = False
+        self._connection_lost.set()
         if self._receive_task:
             task, self._receive_task = self._receive_task, None
             task.cancel()
@@ -177,6 +183,12 @@ class IconaBridgeClient:
             _LOGGER.info("Connection closed by device")
             self._connected = False
             unexpected = True
+        except ConnectionError as e:
+            # e.g. ConnectionResetError (errno 104): the panel dropped the
+            # socket. A routine disconnect, not a bug — no traceback.
+            _LOGGER.warning("Connection lost: %s", e)
+            self._connected = False
+            unexpected = True
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -184,6 +196,8 @@ class IconaBridgeClient:
             self._connected = False
             unexpected = True
 
+        if unexpected:
+            self._connection_lost.set()
         if unexpected and self._disconnect_callback:
             self._disconnect_callback()
 
@@ -359,13 +373,30 @@ class IconaBridgeClient:
         packet = encode_channel_open(protocol_name, channel_type, seq, request_id, extra_data, trailing_byte)
         await self._send(packet)
 
-        # Wait for the channel to be opened by the received loop
-        try:
-            await asyncio.wait_for(channel.open_event.wait(), timeout=READ_TIMEOUT)
-        except TimeoutError:
-            raise ProtocolError(f"Timeout waiting for channel {name} to open") from None
-
+        # Wait for the channel to be opened by the receive loop — or for the
+        # connection to drop, whichever comes first. Without the second
+        # condition a reset during a video start left /start hanging for the
+        # full READ_TIMEOUT before failing (observed on a 6741W extender).
+        await self._wait_open_or_lost(channel)
         return channel
+
+    async def _wait_open_or_lost(self, channel: Channel) -> None:
+        """Wait until *channel* opens; fail fast if the connection is lost."""
+        lost = self._connection_lost
+        if lost.is_set() or not self._connected:
+            raise ConnectionComelitError(f"Connection lost while opening channel {channel.name}")
+        opened = asyncio.ensure_future(channel.open_event.wait())
+        dropped = asyncio.ensure_future(lost.wait())
+        try:
+            await asyncio.wait({opened, dropped}, timeout=READ_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in (opened, dropped):
+                waiter.cancel()
+        if channel.open_event.is_set():
+            return
+        if lost.is_set():
+            raise ConnectionComelitError(f"Connection lost while opening channel {channel.name}")
+        raise ProtocolError(f"Timeout waiting for channel {channel.name} to open")
 
     async def close_channel(self, name: str) -> None:
         """Close a named channel.

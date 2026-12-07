@@ -150,6 +150,7 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.check_start_after_disconnect("start_inbound", "SB100001", 123)
 
     async def test_disconnect_during_start_does_not_publish_dead_session(self):
+        self.service.video_start_retries = 0  # retry is covered in test_video_start_retry.py
         for method, args in (("start_video", ()), ("start_inbound", ("SB100001", 123))):
             with self.subTest(method=method):
                 self.panel.connected = self.service._connected = True
