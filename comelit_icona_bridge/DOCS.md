@@ -73,7 +73,7 @@ Full snippet file in the repo: `docs/go2rtc-comelit-icona.yaml`.
 
 1. Add-on starts → auth + VIP listener (`vip_listener: true` in `/status`)
    - If the panel drops TCP (sleep, Wi-Fi, reboot), the add-on reconnects on its own (backoff 5 s → 5 min) and restarts the VIP listener; `/events` shows `reconnected`
-2. Doorbell ring → `/events` shows `ring`; companion `event.*klingel` + `binary_sensor.*klingelt`
+2. Doorbell ring → `/events` shows `ring`; companion `event.*klingel` + `binary_sensor.*klingelt`. If the `/status` poll fails, the [ringing and connectivity binary sensors go unavailable, not off](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/entities.en.md#binary-sensor-availability).
 3. Live camera → `/start` or auto-on-ring → `rtsp://…:8557/intercom` (go2rtc / Lovelace)
 4. Talk → `/answer` after ring (browser mic needs HTTPS origin — see [`docs/https-mic.en.md`](https://github.com/atomi23/ha-comelit-icona-bridge/blob/main/docs/https-mic.en.md)); RX audio works over go2rtc WebRTC
 

@@ -18,6 +18,14 @@ You can [change the API and RTSP URLs](installation.en.md#change-bridge-urls) wi
 | `binary_sensor.*_icona_verbindung` | `/status.connected` |
 | `event.*_klingel` | ring / answered / door / video |
 
+### Binary sensor availability
+
+If a `GET /status` poll fails, both binary sensors show `unavailable`, not `off`. This happens when the bridge is unreachable, the HTTP status code is not 200, or the response is invalid (for example, if `connected` or `ringing` is missing or is not a boolean).
+
+If the bridge returns a valid response with `connected: false`, the connectivity sensor still shows `off`: the panel is disconnected, but the bridge is responding. With a valid response, the ringing sensor still reflects the value of `ringing`.
+
+An already configured integration loads even if the bridge is offline. Both binary sensors start out unavailable and report their respective states again on the next successful status poll. The bridge must still be reachable when first adding the integration.
+
 HA startup does not start video. The still cache is memory-only and empty after an HA restart. Companion buttons show an HA error if the bridge call fails.
 
 Manual copy into `config/custom_components/` still works if you prefer not to use HACS.

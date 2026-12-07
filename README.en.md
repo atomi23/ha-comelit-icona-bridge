@@ -6,7 +6,7 @@
 
 Home Assistant **add-on** that opens a local **ICONA / VIPER** session to a Comelit WiFi video door panel (**6741W** / 6701W family, TCP **64100**) and republishes the outdoor doorbell camera as **RTSP on the HA host** (`rtsp://<ha-ip>:8557/intercom`) for Lovelace / go2rtc / Generic Camera.
 
-Companion HACS integration: camera + start/stop/answer/door buttons + ringing sensor.
+Companion HACS integration: camera + start/stop/answer/door buttons + ringing and connectivity sensors. If the bridge status poll fails, [both binary sensors are unavailable rather than off](docs/entities.en.md#binary-sensor-availability).
 
 No cloud auth bypass. No Frida. No LAN packet-capture required — the add-on speaks ICONA itself.
 

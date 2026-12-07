@@ -17,6 +17,8 @@ streams:
 
 If the RTSP endpoint changes, also update the go2rtc stream URL used here. [Changing the bridge URLs](installation.en.md#change-bridge-urls) in the companion integration does not update the go2rtc configuration.
 
+The example’s ringing and connectivity sensors show [unavailable rather than off](entities.en.md#binary-sensor-availability) if the bridge status poll fails.
+
 ### Install hourly preview package
 
 ```yaml
