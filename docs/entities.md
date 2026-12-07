@@ -18,6 +18,14 @@ Die [API- und RTSP-URLs lassen sich nachträglich ändern](installation.md#bridg
 | `binary_sensor.*_icona_verbindung` | `/status.connected` |
 | `event.*_klingel` | Klingeln / angenommen / Tür / Video |
 
+### Verfügbarkeit der Binärsensoren
+
+Schlägt die Abfrage von `GET /status` fehl, werden beide Binärsensoren als nicht verfügbar (`unavailable`) angezeigt, nicht als aus (`off`). Das gilt, wenn die Bridge nicht erreichbar ist, der HTTP-Statuscode nicht 200 ist oder die Antwort ungültig ist (z. B. wenn `connected` oder `ringing` fehlt oder kein boolescher Wert ist).
+
+Meldet die Bridge in einer gültigen Antwort `connected: false`, ist der Verbindungssensor weiterhin aus (`off`): Die Sprechanlage ist nicht verbunden, aber die Bridge antwortet. Der Klingelsensor zeigt bei einer gültigen Antwort weiterhin den Wert von `ringing` an.
+
+Eine bereits konfigurierte Integration wird auch geladen, wenn die Bridge offline ist. Beide Binärsensoren sind zunächst nicht verfügbar und zeigen nach der nächsten erfolgreichen Statusabfrage wieder ihren jeweiligen Zustand an. Beim erstmaligen Hinzufügen der Integration muss die Bridge weiterhin erreichbar sein.
+
 Der HA-Start startet kein Video. Der Standbild-Zwischenspeicher liegt nur im Arbeitsspeicher und ist nach einem HA-Neustart leer. Die Tasten der Begleitintegration zeigen einen HA-Fehler an, wenn der Aufruf der Bridge fehlschlägt.
 
 Manuelles Kopieren nach `config/custom_components/` funktioniert weiterhin, falls du HACS nicht verwenden möchtest.

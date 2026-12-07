@@ -6,7 +6,7 @@
 
 Home-Assistant-**Add-on**, das eine lokale **ICONA-/VIPER**-Sitzung zu einer Comelit-WLAN-Videosprechanlage (**6741W** / 6701W-Familie, TCP **64100**) öffnet und die Außenkamera als **RTSP auf dem HA-Host** (`rtsp://<ha-ip>:8557/intercom`) für Lovelace / go2rtc / Generic Camera bereitstellt.
 
-Begleitende HACS-Integration: Kamera + Start-/Stop-/Annehmen-/Tür-Tasten + Klingelsensor.
+Begleitende HACS-Integration: Kamera + Start-/Stop-/Annehmen-/Tür-Tasten + Klingel- und Verbindungssensor. Schlägt die Statusabfrage der Bridge fehl, sind [beide Binärsensoren nicht verfügbar statt aus](docs/entities.md#verfügbarkeit-der-binärsensoren).
 
 Keine Umgehung der Cloud-Authentifizierung. Kein Frida. Kein Mitschneiden von LAN-Paketen nötig — das Add-on spricht selbst ICONA.
 
