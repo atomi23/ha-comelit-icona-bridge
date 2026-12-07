@@ -240,6 +240,25 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.service.rtsp._ready_event.is_set())
         await self.assert_next_ring_received()
 
+    async def test_idle_http_stops_do_not_publish_video_stopped(self):
+        async with TestClient(TestServer(build_app(self.service))) as api:
+            for _ in range(2):
+                response = await api.post("/stop")
+                self.assertEqual(response.status, 200)
+                self.assertFalse((await response.json())["video_active"])
+            events = (await (await api.get("/events")).json())["events"]
+            self.assertEqual([event["type"] for event in events], [])
+
+    async def test_repeated_http_stop_publishes_one_video_stopped(self):
+        await self.start_successfully()
+        async with TestClient(TestServer(build_app(self.service))) as api:
+            for _ in range(2):
+                response = await api.post("/stop")
+                self.assertEqual(response.status, 200)
+                self.assertFalse((await response.json())["video_active"])
+            events = (await (await api.get("/events")).json())["events"]
+            self.assertEqual([event["type"] for event in events], ["video_started", "video_stopped"])
+
     async def test_panel_disconnect_resumes_audio_keepalive(self):
         await self.start_inbound_successfully()
         self.assertTrue(self.service.rtsp._ready_event.is_set())
@@ -342,6 +361,8 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await self.assert_ring_status(api, ringing=True, pending=True)
             self.assertEqual((await api.post("/stop")).status, 200)
             await self.assert_ring_status(api, ringing=False, pending=False, ring_ts=123)
+            events = (await (await api.get("/events")).json())["events"]
+            self.assertEqual([event["type"] for event in events], ["ring"])
 
     async def start_inbound_successfully(self):
         async def start(session, *args, **kwargs):
