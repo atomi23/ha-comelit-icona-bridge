@@ -31,7 +31,7 @@ from icona.client import IconaBridgeClient
 from icona.config_reader import get_device_config
 from icona.ctpp import ctpp_init_sequence
 from icona.door import open_door
-from icona.exceptions import ComelitError, TokenExtractionError
+from icona.exceptions import ComelitError, ConnectionComelitError, ProtocolError, TokenExtractionError
 from icona.models import PushEvent
 from icona.rtsp_server import LocalRtspServer
 from icona.token import extract_token
@@ -42,6 +42,31 @@ LOG = logging.getLogger("icona_bridge")
 
 RECONNECT_MIN_DELAY = 5.0
 RECONNECT_MAX_DELAY = 300.0
+# A start that fails within this many seconds of the request is retried
+# (video_start_retries) after a reconnect. Later failures are not: HA's callers give up after 30-45 s, and a
+# session started after that would run unattended until its 120 s timeout.
+VIDEO_RETRY_WINDOW_S = 10.0
+
+
+def _optional_seconds(value: Any) -> float | None:
+    """Parse an optional positive number of seconds (None/0/'' = default)."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
+
+
+def _caused_by(exc: BaseException, kind: type[BaseException]) -> bool:
+    """True if *exc* or anything in its cause/context chain is a *kind*."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, kind):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 OPTIONS_PATHS = (
     Path("/data/options.json"),
@@ -88,6 +113,10 @@ class IconaBridgeService:
         self.auto_start_on_ring: bool = bool(opts.get("auto_start_on_ring", True))
         self.enable_vip_listener: bool = bool(opts.get("enable_vip_listener", True))
         self.model: str = str(opts.get("model", "6741W"))
+        # Tuning for slow panels/extenders (None → video_call defaults).
+        self.video_response_timeout = _optional_seconds(opts.get("video_response_timeout"))
+        self.video_ready_timeout = _optional_seconds(opts.get("video_ready_timeout"))
+        self.video_start_retries: int = max(0, int(opts.get("video_start_retries", 1) or 0))
         self.token: str = (opts.get("token") or "").strip()
         self.password: str = (opts.get("password") or "").strip()
         self.client: IconaBridgeClient | None = None
@@ -361,55 +390,106 @@ class IconaBridgeService:
             delay = RECONNECT_MIN_DELAY
 
     async def start_video(self, *, preview: bool = False) -> dict[str, Any]:
-        """Outbound live view (HA-initiated, no doorbell ring required)."""
+        """Outbound live view (HA-initiated, no doorbell ring required).
+
+        Slow panels (ICONA extenders) drop TCP every few minutes; a start that
+        races such a drop fails fast and is retried on a fresh connection, up
+        to ``video_start_retries`` times. A channel that never opens on a
+        connection that still looks alive means the panel session is wedged:
+        drop it so the next start and the ring listener get a clean one.
+        """
         async with self._session_lock:
-            if self.connected and self.session and self.session.active:
-                return {"ok": True, "already": True, **self.status}
-            self._set_rtsp_ready(False)
-            await self._ensure_connected()
-            client = self.client
-            assert client is not None
-            assert self.device_config is not None
-            await self.ensure_rtsp()
-            # Pause VIP listen task so video owns CTPP reads; keep channels.
-            if self._vip is not None:
-                await self._vip.stop_task()
-            # Drop stale VIP renewals so outbound call_init reads clean responses.
-            ctpp = client.get_channel("CTPP")
-            if ctpp is not None:
-                while not ctpp.response_queue.empty():
-                    try:
-                        ctpp.response_queue.get_nowait()
-                    except Exception:
-                        break
-            session = VideoCallSession(
-                client,
-                self.device_config,
-                auto_timeout=True,
-                rtsp_server=self.rtsp,
-                on_call_end=lambda: self._on_call_end(session),
-                on_timeout=lambda: self._on_call_end(session),
-                on_ring=self._on_mid_call_ring,
-                on_call_idle=self._on_call_idle,
-            )
-            try:
-                await session.start()
-            except Exception:
-                await self._resume_vip()
-                raise
-            if not client.connected:
-                await session.stop(reason="TCP disconnected")
-                raise ComelitError("tcp_disconnected")
-            self.session = session
-            self._preview_session_id = str(uuid4()) if preview else None
-            self._session_ring = None
-            self.last_error = None
-            self._record_event("video_started", mode="outbound")
-            LOG.info("Video session started → %s", self.rtsp_url)
-            result = {"ok": True, **self.status}
-            if preview:
-                result["session_id"] = self._preview_session_id
-            return result
+            loop = asyncio.get_running_loop()
+            started = loop.time()  # window spans all attempts (caller timeouts)
+            attempt = 0
+            while True:
+                try:
+                    return await self._start_video_locked(preview=preview)
+                except Exception as exc:
+                    lost = _caused_by(exc, ConnectionComelitError)
+                    if not lost and _caused_by(exc, ProtocolError):
+                        await self._drop_connection(f"video start: {exc.__cause__ or exc}")
+                    retry = (
+                        lost
+                        and attempt < self.video_start_retries
+                        and loop.time() - started < VIDEO_RETRY_WINDOW_S
+                        and not self.closing
+                    )
+                    if not retry:
+                        raise
+                    attempt += 1
+                    LOG.warning(
+                        "Video start failed (%s) — panel connection lost; retry %d/%d on a fresh connection",
+                        exc.__cause__ or exc,
+                        attempt,
+                        self.video_start_retries,
+                    )
+
+    async def _drop_connection(self, reason: str) -> None:
+        """Close a connection the panel stopped answering on (reconnect follows)."""
+        client = self.client
+        if client is None or not client.connected:
+            return
+        LOG.warning("Dropping ICONA connection (%s); reconnecting", reason)
+        self._connected = False
+        if self._vip is not None:
+            with contextlib.suppress(Exception):
+                await self._vip.stop()
+            self._vip = None
+        with contextlib.suppress(Exception):
+            await client.disconnect()
+
+    async def _start_video_locked(self, *, preview: bool) -> dict[str, Any]:
+        """One outbound start attempt; the caller holds ``_session_lock``."""
+        if self.connected and self.session and self.session.active:
+            return {"ok": True, "already": True, **self.status}
+        self._set_rtsp_ready(False)
+        await self._ensure_connected()
+        client = self.client
+        assert client is not None
+        assert self.device_config is not None
+        await self.ensure_rtsp()
+        # Pause VIP listen task so video owns CTPP reads; keep channels.
+        if self._vip is not None:
+            await self._vip.stop_task()
+        # Drop stale VIP renewals so outbound call_init reads clean responses.
+        ctpp = client.get_channel("CTPP")
+        if ctpp is not None:
+            while not ctpp.response_queue.empty():
+                try:
+                    ctpp.response_queue.get_nowait()
+                except Exception:
+                    break
+        session = VideoCallSession(
+            client,
+            self.device_config,
+            auto_timeout=True,
+            rtsp_server=self.rtsp,
+            on_call_end=lambda: self._on_call_end(session),
+            on_timeout=lambda: self._on_call_end(session),
+            on_ring=self._on_mid_call_ring,
+            on_call_idle=self._on_call_idle,
+            response_timeout=self.video_response_timeout,
+            ready_timeout=self.video_ready_timeout,
+        )
+        try:
+            await session.start()
+        except Exception:
+            await self._resume_vip()
+            raise
+        if not client.connected:
+            await session.stop(reason="TCP disconnected")
+            raise ConnectionComelitError("tcp_disconnected")
+        self.session = session
+        self._preview_session_id = str(uuid4()) if preview else None
+        self._session_ring = None
+        self.last_error = None
+        self._record_event("video_started", mode="outbound")
+        LOG.info("Video session started → %s", self.rtsp_url)
+        result = {"ok": True, **self.status}
+        if preview:
+            result["session_id"] = self._preview_session_id
+        return result
 
     async def start_inbound(self, entrance_addr: str | None = None, ring_ts: int | None = None) -> dict[str, Any]:
         """Passive inbound video after a doorbell ring (other phones still ring)."""
@@ -438,6 +518,8 @@ class IconaBridgeService:
                 on_timeout=lambda: self._on_call_end(session),
                 on_ring=self._on_mid_call_ring,
                 on_call_idle=self._on_call_idle,
+                response_timeout=self.video_response_timeout,
+                ready_timeout=self.video_ready_timeout,
             )
             try:
                 await session.start_inbound(entrance_addr, ring_ts, renewal_ack_ts=renewal)
@@ -637,9 +719,12 @@ def build_app(svc: IconaBridgeService) -> web.Application:
             result = await svc.start_video(preview=request.path == "/preview/start")
             return web.json_response(result)
         except ComelitError as exc:
-            svc.last_error = str(exc)
+            # "video_call_failed" alone hides why; append the root cause
+            # (e.g. "Timeout waiting for channel RTPC to open").
+            error = f"{exc}: {exc.__cause__}" if exc.__cause__ is not None else str(exc)
+            svc.last_error = error
             LOG.exception("start_video failed")
-            return web.json_response({"ok": False, "error": str(exc), **svc.status}, status=500)
+            return web.json_response({"ok": False, "error": error, **svc.status}, status=500)
 
     async def stop(_: web.Request) -> web.Response:
         result = await svc.stop_video()

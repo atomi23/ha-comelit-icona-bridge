@@ -34,9 +34,16 @@ from .rtsp_server import LocalRtspServer
 
 _LOGGER = logging.getLogger(__name__)
 
+# Defaults; per session overridable via VideoCallSession(response_timeout=…,
+# ready_timeout=…) — the add-on exposes them as `video_response_timeout` and
+# `video_ready_timeout` for slow devices (e.g. ICONA extenders whose TCP
+# connect alone takes 1-5 s).
 VIDEO_RESPONSE_TIMEOUT = 5.0  # device can be slow to respond to CTPP signaling
 VIDEO_SESSION_TIMEOUT = 120.0
 VIDEO_READY_TIMEOUT = 6.0  # max wait for first media packet after signaling
+# After the readiness gate gives up, keep watching this long so the log shows
+# whether (and when) media arrived late — evidence for tuning ready_timeout.
+_LATE_MEDIA_WATCH_S = 30.0
 
 # CTPP message counter increment constants (from PCAP analysis)
 # Bytes [4-5] in CTPP body encode two independent sub-counters:
@@ -92,8 +99,15 @@ class VideoCallSession:
         on_timeout: Callable[[], None] | None = None,
         on_ring: Callable[[str, int, bool], None] | None = None,
         on_call_idle: Callable[[list[str], int], None] | None = None,
+        response_timeout: float | None = None,
+        ready_timeout: float | None = None,
     ) -> None:
         self._client = client
+        # Per-reply wait for CTPP signaling and the device RTPC open.
+        self._response_timeout = float(response_timeout or VIDEO_RESPONSE_TIMEOUT)
+        # Readiness gate: max wait for the first media packet after signaling.
+        self._ready_timeout = float(ready_timeout or VIDEO_READY_TIMEOUT)
+        self._late_media_task: asyncio.Task[None] | None = None
         self._config = config
         self._auto_timeout = auto_timeout
         self._external_rtsp = rtsp_server is not None
@@ -162,7 +176,7 @@ class VideoCallSession:
         """Drive the codec exchange until call_accepted (0x0002). Returns counter."""
         for i in range(10):
             try:
-                async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
+                async with asyncio.timeout(self._response_timeout):
                     resp = await client.read_response(ctpp)
             except TimeoutError:
                 break
@@ -219,7 +233,7 @@ class VideoCallSession:
         """
         for _ in range(5):
             try:
-                async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
+                async with asyncio.timeout(self._response_timeout):
                     resp = await client.read_response(ctpp)
             except TimeoutError:
                 break
@@ -299,7 +313,7 @@ class VideoCallSession:
                     apt_sub,
                     our_addr,
                     init_ts,
-                    response_timeout=VIDEO_RESPONSE_TIMEOUT,
+                    response_timeout=self._response_timeout,
                 )
 
             # PCAP shows phone proceeds directly to call init after sending ACKs.
@@ -374,7 +388,7 @@ class VideoCallSession:
             call_counter = call_ts
 
             try:
-                async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
+                async with asyncio.timeout(self._response_timeout):
                     resp1 = await client.read_response(ctpp)
                 if len(resp1) >= 6:
                     dev_counter = struct.unpack_from("<I", resp1, 2)[0]
@@ -442,7 +456,7 @@ class VideoCallSession:
 
             # Wait for device to open its own RTPC channel
             try:
-                await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=VIDEO_RESPONSE_TIMEOUT)
+                await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=self._response_timeout)
                 _LOGGER.debug("Device opened RTPC: 0x%04X", device_rtpc.server_channel_id)
             except TimeoutError:
                 _LOGGER.warning("Device RTPC channel not received within timeout")
@@ -493,7 +507,7 @@ class VideoCallSession:
             # this, `Video ready in 1.5s` logs before a single video packet
             # has arrived and downstream clients see a silent stream.
             try:
-                async with asyncio.timeout(VIDEO_READY_TIMEOUT):
+                async with asyncio.timeout(self._ready_timeout):
                     await receiver.wait_for_first_video()
                 got_media = True
             except TimeoutError:
@@ -505,10 +519,11 @@ class VideoCallSession:
                     "No media received within %.1fs (udp=%d tcp=%d) — "
                     "signaling succeeded but device is not sending RTP. "
                     "Check NAT/firewall for UDP, or firmware may need TCP.",
-                    VIDEO_READY_TIMEOUT,
+                    self._ready_timeout,
                     udp,
                     tcp,
                 )
+                self._late_media_task = asyncio.create_task(self._watch_late_media(receiver, self._ready_timeout))
             else:
                 _LOGGER.info(
                     "Video flowing via %s transport",
@@ -557,6 +572,35 @@ class VideoCallSession:
                 translation_key="video_call_failed",
             ) from e
 
+    @staticmethod
+    async def _watch_late_media(receiver: RtpReceiver, waited: float) -> None:
+        """Log when media shows up after the readiness gate already gave up.
+
+        A slow device (e.g. an ICONA extender) may start RTP a few seconds
+        after the gate. Without this line the log only says "No media
+        received", so nobody can tell whether a longer `video_ready_timeout`
+        would help or the device never sends anything.
+        """
+        start = time.monotonic()
+        try:
+            async with asyncio.timeout(_LATE_MEDIA_WATCH_S):
+                await receiver.wait_for_first_video()
+        except TimeoutError:
+            _LOGGER.warning(
+                "Still no media %.0fs after signaling (udp=%d tcp=%d)",
+                waited + _LATE_MEDIA_WATCH_S,
+                receiver.udp_media_packet_count,
+                receiver.tcp_media_packet_count,
+            )
+            return
+        _LOGGER.warning(
+            "Media arrived late: first video %.1fs after signaling via %s "
+            "(readiness gate was %.1fs; consider raising video_ready_timeout)",
+            waited + time.monotonic() - start,
+            "TCP" if receiver.tcp_media_packet_count else "UDP",
+            waited,
+        )
+
     async def stop(self, reason: str = "user request") -> None:
         """Stop the video session and clean up."""
         _LOGGER.info("Stopping video call session (%s)", reason)
@@ -575,7 +619,7 @@ class VideoCallSession:
         if handoff is not None:
             handoff.put_nowait(None)
 
-        for task_attr in ("_timeout_task", "_tcp_task", "_ctpp_task"):
+        for task_attr in ("_timeout_task", "_tcp_task", "_ctpp_task", "_late_media_task"):
             task = getattr(self, task_attr)
             setattr(self, task_attr, None)
             if task and not task.done():
@@ -835,7 +879,7 @@ class VideoCallSession:
             apt_sub,
             our_addr,
             init_ts,
-            response_timeout=VIDEO_RESPONSE_TIMEOUT,
+            response_timeout=self._response_timeout,
         )
 
         # 3. Placeholder for device's new RTPC channel
@@ -846,7 +890,7 @@ class VideoCallSession:
         call_counter = call_ts
         await client.send_binary(ctpp, encode_call_init(our_addr, entrance_addr, call_ts))
         with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
+            async with asyncio.timeout(self._response_timeout):
                 await client.read_response(ctpp)
         call_counter += _CTR_INCR_BYTE4
         await client.send_binary(ctpp, encode_call_ack(our_addr, entrance_addr, call_counter))
@@ -865,7 +909,7 @@ class VideoCallSession:
 
         # 6. Wait for device RTPC and ACK its link
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=VIDEO_RESPONSE_TIMEOUT)
+            await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=self._response_timeout)
         call_counter = await self._ack_device_rtpc_link(client, ctpp, our_addr, entrance_addr, call_counter)
 
         # 7. HANGUP/ZERO — signals "call accepted" to device (required for renewal)
@@ -1121,14 +1165,15 @@ class VideoCallSession:
             self._active = True
 
             try:
-                async with asyncio.timeout(VIDEO_READY_TIMEOUT):
+                async with asyncio.timeout(self._ready_timeout):
                     await receiver.wait_for_first_video()
                 _LOGGER.info("Inbound video ready (passive): our_addr=%s entrance=%s", our_addr, entrance_addr)
             except TimeoutError:
                 _LOGGER.warning(
                     "start_inbound: no video within %.1fs — signaling succeeded but device not sending RTP",
-                    VIDEO_READY_TIMEOUT,
+                    self._ready_timeout,
                 )
+                self._late_media_task = asyncio.create_task(self._watch_late_media(receiver, self._ready_timeout))
 
             if self._auto_timeout:
                 self._timeout_task = asyncio.create_task(self._auto_timeout_loop())
@@ -1183,7 +1228,7 @@ class VideoCallSession:
             # queue using transform(device_ts) — PCAP-verified format required
             # for the device to open its RTPC channel.
             acked_rtpc_link = acked_peer = False
-            deadline = asyncio.get_running_loop().time() + VIDEO_RESPONSE_TIMEOUT
+            deadline = asyncio.get_running_loop().time() + self._response_timeout
             while not (acked_rtpc_link and acked_peer):
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
@@ -1212,7 +1257,7 @@ class VideoCallSession:
         device_rtpc = self._inbound_device_rtpc
         if device_rtpc is not None and self._client.connected:
             try:
-                await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=VIDEO_RESPONSE_TIMEOUT)
+                await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=self._response_timeout)
                 self._device_rtpc_req_id = device_rtpc.server_channel_id
                 _LOGGER.debug("Answer: device RTPC=0x%04X", self._device_rtpc_req_id)
             except TimeoutError:

@@ -1,0 +1,243 @@
+"""Slow-panel video start: fail fast on TCP loss, retry, tunable timeouts.
+
+Repro of the 6741W/ICONA-extender log (2026-12-07): a TCP reset during
+POST /start left `open_channel` waiting the full 30 s ("Timeout waiting for
+channel UDPM to open") and the request failed with a bare
+"video_call_failed".
+"""
+
+import asyncio
+import logging
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from aiohttp.test_utils import TestClient, TestServer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
+
+from icona.channels import ChannelType
+from icona.client import IconaBridgeClient
+from icona.exceptions import ConnectionComelitError, ProtocolError, VideoCallError
+from icona.models import DeviceConfig
+from icona.video_call import VIDEO_READY_TIMEOUT, VIDEO_RESPONSE_TIMEOUT, VideoCallSession
+import main
+from main import IconaBridgeService, build_app
+
+
+def video_call_failed(cause: Exception) -> VideoCallError:
+    try:
+        raise VideoCallError(translation_key="video_call_failed") from cause
+    except VideoCallError as exc:
+        return exc
+
+
+class FakeClient:
+    def __init__(self):
+        self.connected = True
+        self.disconnect = AsyncMock(side_effect=self._disconnect)
+
+    async def _disconnect(self):
+        self.connected = False
+
+    def get_channel(self, name):
+        return None
+
+
+class ChannelOpenFailFastTests(unittest.IsolatedAsyncioTestCase):
+    async def test_open_channel_fails_fast_when_panel_drops_tcp(self):
+        accepted = asyncio.Queue()
+
+        def on_connect(reader, writer):
+            accepted.put_nowait(writer)
+
+        server = await asyncio.start_server(on_connect, "127.0.0.1", 0)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        client = IconaBridgeClient("127.0.0.1", server.sockets[0].getsockname()[1])
+        await client.connect()
+        self.addAsyncCleanup(client.disconnect)
+        panel = await asyncio.wait_for(accepted.get(), timeout=3)
+
+        opening = asyncio.create_task(client.open_channel("UDPM", ChannelType.UAUT, trailing_byte=1))
+        await asyncio.sleep(0.05)
+        self.assertFalse(opening.done())
+        started = time.monotonic()
+        panel.close()  # the panel goes away without answering the open
+
+        with self.assertRaisesRegex(ConnectionComelitError, "Connection lost while opening channel UDPM"):
+            await asyncio.wait_for(opening, timeout=3)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertFalse(client.connected)
+
+    async def test_open_channel_on_dead_connection_fails_immediately(self):
+        client = IconaBridgeClient("127.0.0.1", 1)
+        client._writer = SimpleNamespace(write=lambda data: None, drain=AsyncMock())
+        client._connection_lost.set()
+        with self.assertRaises(ConnectionComelitError):
+            await asyncio.wait_for(client.open_channel("RTPC", ChannelType.UAUT), timeout=1)
+
+
+class VideoTimeoutOptionTests(unittest.IsolatedAsyncioTestCase):
+    def test_session_defaults_and_overrides(self):
+        default = VideoCallSession(FakeClient(), DeviceConfig())
+        self.assertEqual(default._response_timeout, VIDEO_RESPONSE_TIMEOUT)
+        self.assertEqual(default._ready_timeout, VIDEO_READY_TIMEOUT)
+        tuned = VideoCallSession(FakeClient(), DeviceConfig(), response_timeout=9, ready_timeout=15.5)
+        self.assertEqual(tuned._response_timeout, 9.0)
+        self.assertEqual(tuned._ready_timeout, 15.5)
+
+    def test_service_reads_add_on_options(self):
+        svc = IconaBridgeService({
+            "host": "x",
+            "video_response_timeout": 8,
+            "video_ready_timeout": "12.5",
+            "video_start_retries": 2,
+        })
+        self.assertEqual((svc.video_response_timeout, svc.video_ready_timeout, svc.video_start_retries), (8.0, 12.5, 2))
+        plain = IconaBridgeService({"host": "x", "video_ready_timeout": 0})
+        self.assertIsNone(plain.video_response_timeout)
+        self.assertIsNone(plain.video_ready_timeout)
+        self.assertEqual(plain.video_start_retries, 1)
+
+    async def test_session_uses_configured_timeouts(self):
+        svc = IconaBridgeService({
+            "host": "x", "bind_host": "127.0.0.1", "rtsp_port": 0, "enable_vip_listener": False,
+            "video_response_timeout": 9, "video_ready_timeout": 14,
+        })
+        svc.client = FakeClient()
+        svc._connected = True
+        svc.device_config = DeviceConfig(apt_address="SB000006", caller_address="SB100001")
+        await svc.ensure_rtsp()
+        self.addAsyncCleanup(svc.rtsp.stop)
+        seen = []
+
+        async def start(session):
+            seen.append((session._response_timeout, session._ready_timeout))
+            session._active = True
+
+        with patch.object(VideoCallSession, "start", start), patch.object(VideoCallSession, "stop", AsyncMock()):
+            await svc.start_video()
+        self.assertEqual(seen, [(9.0, 14.0)])
+
+    async def test_late_media_is_logged(self):
+        arrived = asyncio.Event()
+        receiver = SimpleNamespace(
+            wait_for_first_video=arrived.wait, udp_media_packet_count=3, tcp_media_packet_count=0
+        )
+        asyncio.get_running_loop().call_later(0.05, arrived.set)
+        with self.assertLogs("icona.video_call", logging.WARNING) as logs:
+            await VideoCallSession._watch_late_media(receiver, 6.0)
+        self.assertIn("Media arrived late", logs.output[0])
+        self.assertIn("via UDP", logs.output[0])
+
+
+class VideoStartRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.svc = IconaBridgeService({
+            "host": "fake-panel", "bind_host": "127.0.0.1", "rtsp_port": 0, "enable_vip_listener": False,
+        })
+        self.svc.client = FakeClient()
+        self.svc._connected = True
+        self.svc.device_config = DeviceConfig(apt_address="SB000006", caller_address="SB100001")
+        await self.svc.ensure_rtsp()
+        self.addAsyncCleanup(self.svc.rtsp.stop)
+        self.connects = 0
+
+        async def reconnect():
+            self.connects += 1
+            self.svc.client = FakeClient()
+            self.svc._connected = True
+
+        patcher = patch.object(self.svc, "connect", side_effect=reconnect)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        stop = patch.object(VideoCallSession, "stop", AsyncMock())
+        stop.start()
+        self.addCleanup(stop.stop)
+
+    def drop_tcp(self):
+        self.svc.client.connected = False
+        self.svc._on_disconnect()
+
+    async def test_retries_once_after_tcp_drop(self):
+        attempts = []
+
+        async def start(session):
+            attempts.append(session)
+            if len(attempts) == 1:
+                self.drop_tcp()
+                raise video_call_failed(ConnectionComelitError("Connection lost while opening channel UDPM"))
+            session._active = True
+
+        with patch.object(VideoCallSession, "start", start):
+            result = await self.svc.start_video(preview=True)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["session_id"])
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.connects, 1)
+        self.assertIs(self.svc.session, attempts[1])
+
+    async def test_no_retry_when_disabled(self):
+        self.svc.video_start_retries = 0
+
+        async def start(session):
+            self.drop_tcp()
+            raise video_call_failed(ConnectionComelitError("Connection lost while opening channel UDPM"))
+
+        with patch.object(VideoCallSession, "start", start), self.assertRaises(VideoCallError):
+            await self.svc.start_video()
+        self.assertEqual(self.connects, 0)
+
+    async def test_no_retry_after_retry_window(self):
+        calls = 0
+
+        async def start(session):
+            nonlocal calls
+            calls += 1
+            self.drop_tcp()
+            raise video_call_failed(ConnectionComelitError("lost"))
+
+        with (
+            patch.object(VideoCallSession, "start", start),
+            patch.object(main, "VIDEO_RETRY_WINDOW_S", 0),
+            self.assertRaises(VideoCallError),
+        ):
+            await self.svc.start_video()
+        self.assertEqual(calls, 1)
+
+    async def test_wedged_channel_open_drops_connection_without_retry(self):
+        old_client = self.svc.client
+        calls = 0
+
+        async def start(session):
+            nonlocal calls
+            calls += 1
+            raise video_call_failed(ProtocolError("Timeout waiting for channel RTPC to open"))
+
+        with patch.object(VideoCallSession, "start", start), self.assertRaises(VideoCallError):
+            await self.svc.start_video()
+        self.assertEqual(calls, 1)
+        old_client.disconnect.assert_awaited_once()
+        self.assertFalse(self.svc.connected)
+
+    async def test_http_error_names_root_cause(self):
+        self.svc.video_start_retries = 0
+
+        async def start(session):
+            raise video_call_failed(ProtocolError("Timeout waiting for channel RTPC to open"))
+
+        with patch.object(VideoCallSession, "start", start):
+            async with TestClient(TestServer(build_app(self.svc))) as api:
+                response = await api.post("/start")
+                body = await response.json()
+        self.assertEqual(response.status, 500)
+        self.assertEqual(body["error"], "video_call_failed: Timeout waiting for channel RTPC to open")
+        self.assertEqual(body["last_error"], body["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

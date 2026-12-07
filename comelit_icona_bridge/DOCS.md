@@ -37,6 +37,9 @@ The `password` option is **optional** in the schema and remains only for other C
 | `enable_vip_listener` | Persistent CTPP VIP listener for doorbell rings |
 | `auto_start_on_ring` | Auto start inbound video when the panel rings |
 | `model` | Device label (default `6741W`) |
+| `video_response_timeout` | Seconds to wait for each panel signaling reply during a video start (default `5`) |
+| `video_ready_timeout` | Seconds `/start` waits for the first video packet (default `6`; slow extenders: try `12`) |
+| `video_start_retries` | Retries when TCP drops during a video start (default `1`) |
 
 ## Control API
 
