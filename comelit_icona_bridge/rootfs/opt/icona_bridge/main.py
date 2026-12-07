@@ -566,9 +566,9 @@ class IconaBridgeService:
             session = self._detach_session()
             if session is not None:
                 await session.stop()
+                self._record_event("video_stopped")
             else:
                 self._clear_ring(self._current_ring)
-            self._record_event("video_stopped")
             await self._resume_vip()
             return {"ok": True, **self.status}
 
