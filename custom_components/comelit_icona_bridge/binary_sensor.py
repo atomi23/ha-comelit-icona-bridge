@@ -17,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
+    UpdateFailed,
 )
 
 from .const import CONF_API_URL, DOMAIN, MODEL
@@ -37,12 +38,17 @@ async def async_setup_entry(
     async def _fetch() -> dict:
         try:
             async with session.get(f"{api}/status", timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                if resp.status >= 400:
-                    return {"connected": False, "ringing": False}
-                return await resp.json()
-        except Exception:  # noqa: BLE001
-            _LOGGER.debug("status poll failed", exc_info=True)
-            return {"connected": False, "ringing": False}
+                if resp.status != 200:
+                    raise UpdateFailed(f"Unexpected HTTP status {resp.status} from /status")
+                status = await resp.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise UpdateFailed(f"/status request failed: {str(err) or type(err).__name__}") from err
+
+        if not isinstance(status, dict) or not all(
+            isinstance(status.get(key), bool) for key in ("connected", "ringing")
+        ):
+            raise UpdateFailed("Invalid /status response: expected boolean connected and ringing flags")
+        return status
 
     coordinator = DataUpdateCoordinator(
         hass,
@@ -51,7 +57,8 @@ async def async_setup_entry(
         update_method=_fetch,
         update_interval=SCAN,
     )
-    await coordinator.async_config_entry_first_refresh()
+    # Add unavailable entities even if the bridge is offline during setup.
+    await coordinator.async_refresh()
     hass.data.setdefault(DOMAIN, {})[f"{entry.entry_id}_coord"] = coordinator
     async_add_entities(
         [
