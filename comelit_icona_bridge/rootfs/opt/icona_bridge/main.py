@@ -216,8 +216,8 @@ class IconaBridgeService:
     async def connect(self) -> None:
         token = await self.resolve_token()
         client = IconaBridgeClient(self.host, self.port)
-        await client.connect()
         try:
+            await client.connect()
             await authenticate(client, token)
             config = await get_device_config(client)
             self.client = client
@@ -348,6 +348,8 @@ class IconaBridgeService:
     async def _ensure_connected(self) -> None:
         # /door does not hold _session_lock; serialize connects separately.
         async with self._connect_lock:
+            if self.closing:
+                raise ConnectionComelitError("Bridge is shutting down")
             needs_connect = (
                 self.client is None
                 or self.device_config is None
@@ -787,12 +789,6 @@ async def amain() -> None:
 
     await svc.ensure_rtsp()
 
-    try:
-        await svc.connect()
-    except Exception as exc:  # noqa: BLE001 — surface in /status for operators
-        svc.last_error = str(exc)
-        LOG.error("Initial ICONA connect failed: %s", exc)
-
     app = build_app(svc)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -813,15 +809,25 @@ async def amain() -> None:
         with contextlib_suppress():
             loop.add_signal_handler(sig, _stop)
 
-    reconnect_task = asyncio.create_task(svc.reconnect_loop())
+    async def maintain_connection() -> None:
+        try:
+            await svc._ensure_connected()
+        except Exception as exc:  # noqa: BLE001 — surface in /status for operators
+            svc.last_error = str(exc)
+            LOG.error("Initial ICONA connect failed: %s", exc)
+        await svc.reconnect_loop()
 
-    await stop_event.wait()
-    # Session cleanup swallows cancellation, so also flag and bound the wait.
-    svc.closing = True
-    reconnect_task.cancel()
-    await asyncio.wait({reconnect_task}, timeout=5)
-    await svc.shutdown()
-    await runner.cleanup()
+    reconnect_task = asyncio.create_task(maintain_connection())
+
+    try:
+        await stop_event.wait()
+    finally:
+        # Session cleanup swallows cancellation, so also flag and bound the wait.
+        svc.closing = True
+        reconnect_task.cancel()
+        await asyncio.wait({reconnect_task}, timeout=5)
+        await runner.cleanup()
+        await svc.shutdown()
 
 
 class contextlib_suppress:
