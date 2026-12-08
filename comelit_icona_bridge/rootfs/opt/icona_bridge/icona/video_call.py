@@ -101,6 +101,7 @@ class VideoCallSession:
         on_call_idle: Callable[[list[str], int], None] | None = None,
         response_timeout: float | None = None,
         ready_timeout: float | None = None,
+        decode_jpeg: bool | None = None,
     ) -> None:
         self._client = client
         # Per-reply wait for CTPP signaling and the device RTPC open.
@@ -111,6 +112,7 @@ class VideoCallSession:
         self._config = config
         self._auto_timeout = auto_timeout
         self._external_rtsp = rtsp_server is not None
+        self._decode_jpeg = (not self._external_rtsp) if decode_jpeg is None else decode_jpeg
         self._on_call_end = on_call_end
         self._on_timeout = on_timeout
         # Invoked with (entrance_addr, ring_ts, is_alerting) when a ring arrives
@@ -355,6 +357,7 @@ class VideoCallSession:
                 control_req_id=control_req_id,
                 media_req_id=0,  # set later after RTPC2 opens
                 udpm_token=udpm_token,
+                decode_jpeg=self._decode_jpeg,
             )
             if self._rtsp_server and self._external_rtsp:
                 # Reuse coordinator-owned persistent RTSP server
@@ -1045,6 +1048,7 @@ class VideoCallSession:
                 control_req_id=control_req_id,
                 media_req_id=0,
                 udpm_token=udpm_token,
+                decode_jpeg=self._decode_jpeg,
             )
             if self._rtsp_server and self._external_rtsp:
                 self._rtsp_server.reset()

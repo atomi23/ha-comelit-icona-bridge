@@ -471,6 +471,7 @@ class IconaBridgeService:
             on_call_idle=self._on_call_idle,
             response_timeout=self.video_response_timeout,
             ready_timeout=self.video_ready_timeout,
+            decode_jpeg=False,
         )
         try:
             await session.start()
@@ -520,6 +521,7 @@ class IconaBridgeService:
                 on_call_idle=self._on_call_idle,
                 response_timeout=self.video_response_timeout,
                 ready_timeout=self.video_ready_timeout,
+                decode_jpeg=False,
             )
             try:
                 await session.start_inbound(entrance_addr, ring_ts, renewal_ack_ts=renewal)
