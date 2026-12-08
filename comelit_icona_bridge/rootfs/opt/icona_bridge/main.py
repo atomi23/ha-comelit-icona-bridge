@@ -636,7 +636,9 @@ class IconaBridgeService:
             await self._resume_vip()
 
     async def _resume_vip(self) -> None:
-        if not (self.enable_vip_listener and self.client and self.client.connected) or self.closing:
+        if self.closing or self._connect_lock.locked():
+            return
+        if not (self.enable_vip_listener and self.client and self.client.connected):
             return
         try:
             await self._start_vip_listener()
