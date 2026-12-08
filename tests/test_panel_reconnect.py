@@ -8,12 +8,54 @@ from aiohttp.test_utils import TestClient, TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
 
+from icona.client import IconaBridgeClient
 from icona.models import DeviceConfig
 from icona.protocol import encode_call_init, encode_header
 from main import IconaBridgeService, build_app
 
 
 class PanelReconnectTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_does_not_reopen_ctpp_during_connection_setup(self):
+        service = IconaBridgeService({"host": "fake-panel", "token": "0" * 32})
+        client = IconaBridgeClient(service.host, service.port)
+        ctpp_pending = asyncio.Event()
+        ctpp_ack = asyncio.Event()
+        opened = []
+
+        async def open_tcp():
+            client._connected = True
+
+        async def wait_open(channel):
+            opened.append(channel.name)
+            if opened == ["CTPP"]:
+                ctpp_pending.set()
+                await ctpp_ack.wait()
+            channel.is_open = True
+
+        self.addAsyncCleanup(service.shutdown)
+        api = await self.enterAsyncContext(TestClient(TestServer(build_app(service))))
+        config = DeviceConfig(apt_address="SB000006", caller_address="SB100001")
+        with (
+            patch("main.IconaBridgeClient", return_value=client),
+            patch.object(client, "connect", open_tcp),
+            patch.object(client, "_send"),
+            patch.object(client, "_wait_open_or_lost", wait_open),
+            patch("main.authenticate"),
+            patch("main.get_device_config", return_value=config),
+            patch("main.ctpp_init_sequence"),
+        ):
+            async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+                tasks.create_task(service._ensure_connected())
+                await ctpp_pending.wait()
+                async with api.post("/stop") as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertFalse((await response.json())["vip_listener"])
+                self.assertEqual(opened, ["CTPP"])
+                ctpp_ack.set()
+
+        self.assertEqual(opened, ["CTPP", "CSPB"])
+        self.assertTrue(service.status["vip_listener"])
+
     async def wait_for_status(self, api, predicate):
         async with asyncio.timeout(3):
             while True:
