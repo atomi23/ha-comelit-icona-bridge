@@ -78,12 +78,14 @@ class RtpReceiver:
         control_req_id: int = 0,
         media_req_id: int = 0,
         udpm_token: int = 0,
+        decode_jpeg: bool = True,
     ) -> None:
         self._host = host
         self._port = port
         self._control_req_id = control_req_id
         self._media_req_id = media_req_id
         self._udpm_token = udpm_token
+        self._decode_jpeg = decode_jpeg
 
         # UDP transport to device
         self._transport: asyncio.DatagramTransport | None = None
@@ -328,8 +330,12 @@ class RtpReceiver:
         """Start the decode task for processing H.264 NAL units.
 
         Call this after TCP signaling completes and the device starts
-        sending video data.
+        sending video data. Skipped when ``decode_jpeg=False`` (e.g.
+        add-on RTSP pass-through sessions that never consume local JPEGs).
         """
+        if not self._decode_jpeg:
+            _LOGGER.debug("H.264 decode disabled — skipping decode task")
+            return
         self._decode_task = asyncio.create_task(self._decode_loop())
         _LOGGER.debug("H.264 decode task started")
 
@@ -425,6 +431,8 @@ class RtpReceiver:
                 self._maybe_log_drops()
             if not self._first_video_nal_event.is_set():
                 self._first_video_nal_event.set()
+            if not self._decode_jpeg:
+                return
 
         # Extract the device's RTP timestamp (bytes 4-7, big-endian, 90 kHz).
         # This is the real presentation timestamp from the device's encoder —
@@ -524,11 +532,12 @@ class RtpReceiver:
         (all fragments of one frame share the same value).
         """
         item = (rtp_ts, nal_bytes)
-        try:
-            self._nal_queue.put_nowait(item)
-        except asyncio.QueueFull:
-            self._pyav_nal_drops += 1
-            self._maybe_log_drops()
+        if self._decode_jpeg:
+            try:
+                self._nal_queue.put_nowait(item)
+            except asyncio.QueueFull:
+                self._pyav_nal_drops += 1
+                self._maybe_log_drops()
         # Skip RTSP NAL queue when RTP pass-through is active — raw RTP
         # packets go via _rtsp_rtp_queue; nal_queue has no consumer.
         if self._rtsp_nal_queue is not None and self._rtsp_rtp_queue is None:
@@ -746,6 +755,11 @@ class RtpReceiver:
         self._frame_event.clear()
         await self._frame_event.wait()
         return self._latest_frame
+
+    @property
+    def decode_jpeg(self) -> bool:
+        """Return True if local H.264-to-JPEG decoding is enabled."""
+        return self._decode_jpeg
 
     @property
     def running(self) -> bool:
