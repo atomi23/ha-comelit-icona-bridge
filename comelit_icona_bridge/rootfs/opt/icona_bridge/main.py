@@ -434,6 +434,7 @@ class IconaBridgeService:
             return
         LOG.warning("Dropping ICONA connection (%s); reconnecting", reason)
         self._connected = False
+        self._clear_ring(self._current_ring)
         if self._vip is not None:
             with contextlib.suppress(Exception):
                 await self._vip.stop()
