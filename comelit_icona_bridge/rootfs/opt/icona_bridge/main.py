@@ -125,6 +125,7 @@ class IconaBridgeService:
         self.session: VideoCallSession | None = None
         self._preview_session_id: str | None = None
         self._session_ring: tuple[str, int] | None = None
+        self._inbound_answer_recorded = False
         self._session_cleanup: asyncio.Task[None] | None = None
         self._vip: VipEventListener | None = None
         self._ctpp_init_ts: int = 0
@@ -538,6 +539,7 @@ class IconaBridgeService:
             self._preview_session_id = None
             self._set_rtsp_ready(session.active)
             self._session_ring = (entrance_addr, ring_ts)
+            self._inbound_answer_recorded = False
             self.last_error = None
             self._record_event("video_started", mode="inbound", entrance=entrance_addr)
             return {"ok": True, **self.status}
@@ -555,9 +557,7 @@ class IconaBridgeService:
                 return {"ok": True, **self.status}
             await self._ensure_connected()
             if self.session and self.session.active:
-                await self.session.answer_inbound()
-                self._clear_ring(self._session_ring)
-                self._record_event("answered")
+                await self._answer_inbound_locked(self.session)
                 return {"ok": True, **self.status}
 
         # Outside lock for start_inbound which takes the lock
@@ -571,10 +571,15 @@ class IconaBridgeService:
 
         async with self._session_lock:
             if self.session and self.session.active and self._session_ring is not None:
-                await self.session.answer_inbound()
-                self._clear_ring(self._session_ring)
-                self._record_event("answered")
+                await self._answer_inbound_locked(self.session)
             return {"ok": True, **self.status}
+
+    async def _answer_inbound_locked(self, session: VideoCallSession) -> None:
+        await session.answer_inbound()
+        self._clear_ring(self._session_ring)
+        if not self._inbound_answer_recorded:
+            self._record_event("answered")
+            self._inbound_answer_recorded = True
 
     def _is_duplicate_alerting(self, entrance_addr: str, ring_ts: int) -> bool:
         return any(
