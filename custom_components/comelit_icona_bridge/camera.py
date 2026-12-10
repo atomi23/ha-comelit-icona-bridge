@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from homeassistant.components.camera import Camera, CameraEntityFeature
@@ -18,11 +19,17 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .button import error_detail
 from .const import CONF_API_URL, CONF_RTSP_URL, DOMAIN, MODEL
 
+if TYPE_CHECKING:
+    from homeassistant.components.stream import Stream
+
 _LOGGER = logging.getLogger(__name__)
 
 # Set while HA only inspects the stream source (e.g. WebRTC provider lookup on
 # startup), so stream_source() must not wake up the panel.
 _PROBING_PROVIDERS: ContextVar[bool] = ContextVar("icona_probing_providers", default=False)
+# Set while Core creates a stream after async_create_stream() already started
+# video, so stream_source() runs within Core's 10 s source timeout.
+_VIDEO_STARTED: ContextVar[bool] = ContextVar("icona_video_started", default=False)
 
 
 async def async_setup_entry(
@@ -47,6 +54,7 @@ class IconaBridgeCamera(Camera):
         self.entity_id = "camera.comelit_icona_bridge_klingelkamera"
         self._entry = entry
         self._last_image: bytes | None = None
+        self._stream_start_lock = asyncio.Lock()
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
             "name": "Comelit ICONA Bridge",
@@ -66,9 +74,25 @@ class IconaBridgeCamera(Camera):
         finally:
             _PROBING_PROVIDERS.reset(token)
 
+    async def async_create_stream(self) -> Stream | None:
+        """Start ICONA video before Core times out the stream source lookup.
+
+        Core allows stream_source() 10 s, but a slow panel needs up to the
+        45 s /start timeout.
+        """
+        async with self._stream_start_lock:
+            if self.stream:
+                return self.stream
+            await self._start_video()
+            token = _VIDEO_STARTED.set(True)
+            try:
+                return await super().async_create_stream()
+            finally:
+                _VIDEO_STARTED.reset(token)
+
     async def stream_source(self) -> str | None:
         """Start ICONA video via the add-on API, then return the RTSP URL."""
-        if not _PROBING_PROVIDERS.get():
+        if not (_PROBING_PROVIDERS.get() or _VIDEO_STARTED.get()):
             await self._start_video()
         return self._entry.data[CONF_RTSP_URL]
 

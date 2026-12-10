@@ -1,17 +1,19 @@
-"""Exercise consecutive HLS WebSocket requests in Core with a failing bridge."""
+"""Exercise consecutive HLS WebSocket requests in Core with a failing, then slow bridge."""
 
 import asyncio
 import socket
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from aiohttp import ClientSession, ClientWSTimeout, web
+from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 from homeassistant import loader
 from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant.bootstrap import async_from_config_dict
 from homeassistant.components.camera import DATA_COMPONENT
+from homeassistant.components.camera.const import CAMERA_STREAM_SOURCE_TIMEOUT
 from homeassistant.const import __version__
 from homeassistant.core import HomeAssistant
 
@@ -32,9 +34,15 @@ async def check(config_dir: Path) -> None:
     loader.async_setup(hass)
     starts = []
 
+    # A slow panel answers /start after Core's stream source timeout, but well
+    # within the companion's 45 s request timeout.
+    slow_start = CAMERA_STREAM_SOURCE_TIMEOUT + 2
+
     async def start(_: web.Request) -> web.Response:
         status = 200 if starts else 503
         starts.append(status)
+        if status == 200:
+            await asyncio.sleep(slow_start)
         return web.Response(status=status)
 
     bridge = web.Application()
@@ -50,6 +58,7 @@ async def check(config_dir: Path) -> None:
                 "http": {"server_host": "127.0.0.1", "server_port": port},
                 "camera": {},
                 "stream": {},
+                "websocket_api": {},
             }
             assert await async_from_config_dict(config, hass) is not None
             hass.config.components.add(DOMAIN)
@@ -72,29 +81,29 @@ async def check(config_dir: Path) -> None:
             print(f"Home Assistant Core {__version__}", flush=True)
             async with (
                 ClientSession() as client,
-                client.ws_connect(
-                    f"http://127.0.0.1:{port}/api/websocket",
-                    timeout=ClientWSTimeout(ws_receive=10),
-                ) as ws,
+                client.ws_connect(f"http://127.0.0.1:{port}/api/websocket") as ws,
             ):
                 assert (await ws.receive_json())["type"] == "auth_required"
                 await ws.send_json({"type": "auth", "access_token": token})
                 assert (await ws.receive_json())["type"] == "auth_ok"
                 for attempt in (1, 2):
+                    began = time.monotonic()
                     await ws.send_json({
                         "id": attempt,
                         "type": "camera/stream",
                         "format": "hls",
                         "entity_id": camera.entity_id,
                     })
-                    result = await ws.receive_json()
+                    result = await ws.receive_json(timeout=60)
+                    elapsed = time.monotonic() - began
                     assert result["id"] == attempt, result
                     endpoint = bool((result.get("result") or {}).get("url"))
                     error_code = result.get("error", {}).get("code")
                     outcomes.append((result["success"], endpoint, error_code, starts.copy()))
                     print(
                         f"HLS {attempt}: success={result['success']} endpoint={endpoint} "
-                        f"error={error_code} POST /start statuses={starts}",
+                        f"error={error_code} POST /start statuses={starts} "
+                        f"elapsed={elapsed:.1f}s",
                         flush=True,
                     )
         finally:

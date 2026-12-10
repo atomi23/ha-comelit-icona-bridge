@@ -1,5 +1,6 @@
 """Live camera requests must not return a source when the bridge fails."""
 
+import asyncio
 import sys
 import unittest
 from importlib.util import module_from_spec, spec_from_file_location
@@ -15,13 +16,30 @@ class HomeAssistantError(Exception):
         self.translation = translation
 
 
+class CoreCamera:
+    """Core's Camera.async_create_stream: stream_source() under a source timeout."""
+
+    source_timeout = 0.05
+
+    def __init__(self):
+        self.stream = None
+
+    async def async_create_stream(self):
+        if not self.stream:
+            source = await asyncio.wait_for(self.stream_source(), self.source_timeout)
+            if not source:
+                return None
+            self.stream = SimpleNamespace(source=source)
+        return self.stream
+
+
 def load_camera():
     package = "custom_components.comelit_icona_bridge"
     directory = Path(__file__).resolve().parents[1].joinpath(*package.split("."))
     modules = {
         "homeassistant.components.button": SimpleNamespace(ButtonEntity=object),
         "homeassistant.components.camera": SimpleNamespace(
-            Camera=object, CameraEntityFeature=SimpleNamespace(STREAM=1)
+            Camera=CoreCamera, CameraEntityFeature=SimpleNamespace(STREAM=1)
         ),
         "homeassistant.components.ffmpeg": SimpleNamespace(async_get_image=AsyncMock()),
         "homeassistant.config_entries": SimpleNamespace(ConfigEntry=object),
@@ -91,3 +109,34 @@ class CameraStartTests(unittest.IsolatedAsyncioTestCase):
                     await self.camera.stream_source()
                 self.assertEqual(raised.exception.translation["translation_key"], "request_failed")
                 self.assertIs(raised.exception.__cause__, failure)
+
+
+    async def test_slow_start_completes_before_core_source_timeout(self):
+        async def slow_start():
+            await asyncio.sleep(CoreCamera.source_timeout * 3)
+            return self.response
+
+        self.response.status = 200
+        self.session.post.return_value.__aenter__.side_effect = slow_start
+        stream = await self.camera.async_create_stream()
+        self.assertEqual(stream.source, "rtsp://bridge/intercom")
+        self.assertEqual(self.session.post.call_count, 1)
+
+    async def test_existing_stream_does_not_restart_video(self):
+        self.response.status = 200
+        first = await self.camera.async_create_stream()
+        self.assertIs(await self.camera.async_create_stream(), first)
+        self.assertEqual(self.session.post.call_count, 1)
+
+    async def test_rejected_start_creates_no_stream_and_next_request_retries(self):
+        self.response.status = 503
+        self.response.text = AsyncMock(return_value="")
+        self.response.reason = "Service Unavailable"
+        with self.assertRaises(HomeAssistantError):
+            await self.camera.async_create_stream()
+        self.assertIsNone(self.camera.stream)
+
+        self.response.status = 200
+        stream = await self.camera.async_create_stream()
+        self.assertEqual(stream.source, "rtsp://bridge/intercom")
+        self.assertEqual(self.session.post.call_count, 2)
