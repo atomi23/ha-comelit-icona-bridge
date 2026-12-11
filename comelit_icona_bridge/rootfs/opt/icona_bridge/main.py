@@ -347,7 +347,7 @@ class IconaBridgeService:
                 self.rtsp.mark_not_ready()
 
     async def _ensure_connected(self) -> None:
-        # /door does not hold _session_lock; serialize connects separately.
+        # Initial startup also connects outside _session_lock.
         async with self._connect_lock:
             if self.closing:
                 raise ConnectionComelitError("Bridge is shutting down")
@@ -643,15 +643,22 @@ class IconaBridgeService:
             self._record_event("video_stopped")
             await self._resume_vip()
 
-    async def _resume_vip(self) -> None:
+    async def _resume_vip(self, *, paused_listener: VipEventListener | None = None) -> None:
         if self.closing or self._connect_lock.locked():
             return
         if not (self.enable_vip_listener and self.client and self.client.connected):
             return
         try:
-            await self._start_vip_listener()
+            if (
+                paused_listener is not None
+                and self._vip is paused_listener
+                and self.client.get_channel("CTPP") is not None
+            ):
+                await paused_listener.start()
+            else:
+                await self._start_vip_listener()
         except Exception:  # noqa: BLE001
-            LOG.exception("Failed to resume VIP listener after video")
+            LOG.exception("Failed to resume VIP listener")
 
     async def stop_video(self, *, preview_session_id: str | None = None) -> dict[str, Any]:
         async with self._session_lock:
@@ -667,31 +674,42 @@ class IconaBridgeService:
             return {"ok": True, **self.status}
 
     async def open_named_door(self, name: str | None = None) -> dict[str, Any]:
-        await self._ensure_connected()
-        assert self.client is not None
-        assert self.device_config is not None
-        doors = self.device_config.doors
-        if not doors:
-            raise ComelitError("No doors in device config")
-        door = None
-        if name:
-            for d in doors:
-                if d.name.lower() == name.lower():
-                    door = d
-                    break
-            if door is None:
-                raise ComelitError(f"Door not found: {name}")
-        else:
-            door = doors[0]
-        # Prefer during-video CTPP open when a session is active
-        if self.session and self.session.active:
-            our = f"{self.device_config.apt_address}{self.device_config.apt_subaddress}"
-            entrance = self.device_config.caller_address or our
-            await self.session.async_open_door_on_ctpp(our, entrance, door.output_index or door.index)
-        else:
-            await open_door(self.host, self.port, self.token, self.client, self.device_config, door)
-        self._record_event("door_opened", door=door.name)
-        return {"ok": True, "door": door.name, **self.status}
+        async with self._session_lock:
+            await self._ensure_connected()
+            client = self.client
+            config = self.device_config
+            assert client is not None
+            assert config is not None
+            doors = config.doors
+            if not doors:
+                raise ComelitError("No doors in device config")
+            door = None
+            if name:
+                for d in doors:
+                    if d.name.lower() == name.lower():
+                        door = d
+                        break
+                if door is None:
+                    raise ComelitError(f"Door not found: {name}")
+            else:
+                door = doors[0]
+            if self.session and self.session.active:
+                our = f"{config.apt_address}{config.apt_subaddress}"
+                entrance = config.caller_address or our
+                await self.session.async_open_door_on_ctpp(our, entrance, door.output_index or door.index)
+            else:
+                vip = self._vip
+                try:
+                    if vip is not None:
+                        await vip.stop_task()
+                    await open_door(
+                        self.host, self.port, self.token, client, config, door,
+                        preserve_vip_events=vip is not None,
+                    )
+                finally:
+                    await self._resume_vip(paused_listener=vip)
+            self._record_event("door_opened", door=door.name)
+            return {"ok": True, "door": door.name, **self.status}
 
     async def shutdown(self) -> None:
         await self.stop_video()
