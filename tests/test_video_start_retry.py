@@ -19,11 +19,11 @@ from aiohttp.test_utils import TestClient, TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
 
-from icona.channels import ChannelType
+from icona.channels import Channel, ChannelType
 from icona.client import IconaBridgeClient
 from icona.exceptions import ConnectionComelitError, ProtocolError, VideoCallError
 from icona.models import DeviceConfig
-from icona.protocol import HEADER_SIZE, decode_header, encode_channel_open_response
+from icona.protocol import HEADER_SIZE, decode_header, decode_json_body, encode_channel_open_response
 from icona.video_call import VIDEO_READY_TIMEOUT, VIDEO_RESPONSE_TIMEOUT, VideoCallSession
 import main
 from main import IconaBridgeService, build_app
@@ -126,6 +126,71 @@ class ChannelOpenFailFastTests(unittest.IsolatedAsyncioTestCase):
         client._connection_lost.set()
         with self.assertRaises(ConnectionComelitError):
             await asyncio.wait_for(client.open_channel("RTPC", ChannelType.UAUT), timeout=1)
+
+
+class SendJsonFailFastTests(unittest.IsolatedAsyncioTestCase):
+    async def test_send_json_fails_fast_when_panel_drops_tcp(self):
+        accepted = asyncio.Queue()
+
+        def on_connect(reader, writer):
+            accepted.put_nowait((reader, writer))
+
+        async def read_panel_frame(reader):
+            header = await asyncio.wait_for(reader.readexactly(HEADER_SIZE), timeout=3)
+            length, request_id = decode_header(header)
+            body = await asyncio.wait_for(reader.readexactly(length), timeout=3)
+            return request_id, body
+
+        server = await asyncio.start_server(on_connect, "127.0.0.1", 0)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        client = IconaBridgeClient("127.0.0.1", server.sockets[0].getsockname()[1])
+        await client.connect()
+        self.addAsyncCleanup(client.disconnect)
+        reader, panel = await asyncio.wait_for(accepted.get(), timeout=3)
+        self.addAsyncCleanup(panel.wait_closed)
+        self.addCleanup(panel.close)
+
+        opening = asyncio.create_task(client.open_channel("UAUT", ChannelType.UAUT))
+        request_id, body = await read_panel_frame(reader)
+        self.assertEqual(request_id, 0)
+        self.assertIn(b"UAUT", body)
+        panel.write(encode_channel_open_response(7))
+        await panel.drain()
+        channel = await asyncio.wait_for(opening, timeout=3)
+
+        message = {"message": "access"}
+        with patch("icona.client.READ_TIMEOUT", 1.5):
+            sending = asyncio.create_task(client.send_json(channel, message))
+            request_id, body = await read_panel_frame(reader)
+            self.assertEqual(request_id, 7)
+            self.assertEqual(decode_json_body(body), message)
+            self.assertFalse(sending.done())
+
+            started = time.monotonic()
+            panel.close()
+            with self.assertRaisesRegex(ConnectionComelitError, "Connection lost"):
+                await asyncio.wait_for(sending, timeout=3)
+            self.assertLess(time.monotonic() - started, 0.2)
+
+        self.assertFalse(client.connected)
+        self.assertFalse(client._callbacks)
+
+        with patch.object(client, "_send", new_callable=AsyncMock) as send:
+            with self.assertRaises(ConnectionComelitError):
+                await client.send_json(channel, message)
+            send.assert_not_awaited()
+
+    async def test_send_json_clears_callback_when_write_fails(self):
+        client = IconaBridgeClient("127.0.0.1", 1)
+        client._connected = True
+        channel = Channel("UAUT", ChannelType.UAUT, 1, server_channel_id=7, is_open=True)
+
+        with patch.object(client, "_send", side_effect=ConnectionComelitError("Send failed")):
+            with self.assertRaisesRegex(ConnectionComelitError, "Send failed"):
+                await client.send_json(channel, {"message": "access"})
+
+        self.assertFalse(client._callbacks)
 
 
 class VideoTimeoutOptionTests(unittest.IsolatedAsyncioTestCase):

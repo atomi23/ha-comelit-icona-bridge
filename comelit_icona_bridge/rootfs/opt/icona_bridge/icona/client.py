@@ -198,6 +198,10 @@ class IconaBridgeClient:
 
         if unexpected:
             self._connection_lost.set()
+            for future in self._callbacks.values():
+                if not future.done():
+                    future.set_exception(ConnectionComelitError("Connection lost"))
+            self._callbacks.clear()
         if unexpected and self._disconnect_callback:
             self._disconnect_callback()
 
@@ -423,35 +427,42 @@ class IconaBridgeClient:
         device always responds with server_channel_id, which can only map to
         one pending callback at a time.
         """
-        if not channel.is_open or channel.server_channel_id == 0:
-            raise ProtocolError(f"Channel {channel.name} not open")
-
         async with channel.send_lock:
+            if not self._connected or self._connection_lost.is_set():
+                raise ConnectionComelitError("Not connected")
+            channel_id = channel.server_channel_id
+            if not channel.is_open or channel_id == 0:
+                raise ProtocolError(f"Channel {channel.name} not open")
+
             _LOGGER.debug(
                 "send_json on %s (server_channel_id=%d): %s",
                 channel.name,
-                channel.server_channel_id,
+                channel_id,
                 msg,
             )
 
+            packet = encode_json_message(msg, channel_id)
             loop = asyncio.get_running_loop()
             future: asyncio.Future[bytes] = loop.create_future()
-            self._callbacks[channel.server_channel_id] = future
-
-            packet = encode_json_message(msg, channel.server_channel_id)
-            await self._send(packet)
-
+            self._callbacks[channel_id] = future
             try:
-                body = await asyncio.wait_for(future, timeout=READ_TIMEOUT)
-            except TimeoutError:
-                _LOGGER.error(
-                    "Timeout on %s (server_channel_id=%d), pending_callbacks=%s",
-                    channel.name,
-                    channel.server_channel_id,
-                    list(self._callbacks.keys()),
-                )
-                self._callbacks.pop(channel.server_channel_id, None)
-                raise ProtocolError(f"Timeout waiting for response on {channel.name}") from None
+                await self._send(packet)
+                try:
+                    body = await asyncio.wait_for(future, timeout=READ_TIMEOUT)
+                except TimeoutError:
+                    _LOGGER.error(
+                        "Timeout on %s (server_channel_id=%d), pending_callbacks=%s",
+                        channel.name,
+                        channel_id,
+                        list(self._callbacks.keys()),
+                    )
+                    raise ProtocolError(f"Timeout waiting for response on {channel.name}") from None
+            finally:
+                if self._callbacks.get(channel_id) is future:
+                    self._callbacks.pop(channel_id)
+                # The receive loop can fail the future while the write is still in progress.
+                if future.done() and not future.cancelled():
+                    future.exception()
 
         if is_json_body(body):
             return decode_json_body(body)
