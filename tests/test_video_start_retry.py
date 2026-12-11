@@ -49,6 +49,52 @@ class FakeClient:
 
 
 class ChannelOpenFailFastTests(unittest.IsolatedAsyncioTestCase):
+    async def test_timed_out_channel_does_not_steal_next_open_response(self):
+        accepted = asyncio.Queue()
+        server = await self.enterAsyncContext(
+            await asyncio.start_server(lambda *streams: accepted.put_nowait(streams), "127.0.0.1", 0)
+        )
+        client = IconaBridgeClient("127.0.0.1", server.sockets[0].getsockname()[1])
+        self.addAsyncCleanup(client.disconnect)
+        await client.connect()
+        reader, panel = await asyncio.wait_for(accepted.get(), timeout=3)
+        self.addAsyncCleanup(panel.wait_closed)
+        self.addCleanup(panel.close)
+
+        async def read_open():
+            length, request_id = decode_header(await reader.readexactly(HEADER_SIZE))
+            self.assertEqual(request_id, 0)
+            return await reader.readexactly(length)
+
+        with patch("icona.client.READ_TIMEOUT", 0.2):
+            with self.assertRaisesRegex(ProtocolError, "Timeout waiting for channel CSPB to open"):
+                await client.open_channel("CSPB", ChannelType.UAUT)
+        self.assertIn(b"CSPB", await asyncio.wait_for(read_open(), timeout=3))
+        self.assertTrue(client.connected)
+
+        async def answer_next_open():
+            self.assertIn(b"CTPP", await read_open())
+            panel.write(encode_channel_open_response(42))
+            await panel.drain()
+
+        with patch("icona.client.READ_TIMEOUT", 1):
+            channel, _ = await asyncio.wait_for(
+                asyncio.gather(client.open_channel("CTPP", ChannelType.UAUT), answer_next_open()),
+                timeout=3,
+            )
+        self.assertNotIn("CSPB", client._channels)
+        self.assertIs(client.get_channel("CTPP"), channel)
+        self.assertEqual(channel.server_channel_id, 42)
+
+    async def test_send_failure_removes_unopened_channel(self):
+        client = IconaBridgeClient("127.0.0.1", 1)
+        client._writer = SimpleNamespace(
+            write=lambda data: None, drain=AsyncMock(side_effect=OSError("test send failure"))
+        )
+        with self.assertRaisesRegex(ConnectionComelitError, "Send failed: test send failure"):
+            await client.open_channel("CSPB", ChannelType.UAUT)
+        self.assertNotIn("CSPB", client._channels)
+
     async def test_open_channel_fails_fast_when_panel_drops_tcp(self):
         accepted = asyncio.Queue()
 

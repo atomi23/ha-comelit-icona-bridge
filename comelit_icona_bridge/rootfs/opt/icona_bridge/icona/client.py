@@ -372,16 +372,20 @@ class IconaBridgeClient:
             channel_type=channel_type,
             request_id=request_id,
         )
-        self._channels[name] = channel
-
         packet = encode_channel_open(protocol_name, channel_type, seq, request_id, extra_data, trailing_byte)
-        await self._send(packet)
+        self._channels[name] = channel
+        try:
+            await self._send(packet)
 
-        # Wait for the channel to be opened by the receive loop — or for the
-        # connection to drop, whichever comes first. Without the second
-        # condition a reset during a video start left /start hanging for the
-        # full READ_TIMEOUT before failing (observed on a 6741W extender).
-        await self._wait_open_or_lost(channel)
+            # Wait for the channel to be opened by the receive loop — or for the
+            # connection to drop, whichever comes first. Without the second
+            # condition a reset during a video start left /start hanging for the
+            # full READ_TIMEOUT before failing (observed on a 6741W extender).
+            await self._wait_open_or_lost(channel)
+        except BaseException:
+            if self._channels.get(name) is channel and not channel.is_open:
+                del self._channels[name]
+            raise
         return channel
 
     async def _wait_open_or_lost(self, channel: Channel) -> None:
