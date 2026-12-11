@@ -139,6 +139,34 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(listener.done())
         await self.assert_next_ring_received()
 
+    async def test_idle_door_preserves_alert_dedup_after_call_idle(self):
+        self.service.device_config.doors.append(Door(1, 1, "Front", "SB100001", 1))
+        queue = self.panel.ctpp.response_queue
+        alert = call_frame(0x1860, 123, 1)
+        idle = call_frame(0x1840, 123, 0)
+        sent = []
+
+        async def send_binary(channel, payload):
+            sent.append(payload)
+            if len(sent) == 5:
+                for prefix in (0x1800, 0x1820):
+                    queue.put_nowait(call_frame(prefix, 123, 0))
+
+        with patch.object(self.panel, "send_binary", send_binary):
+            queue.put_nowait(alert)
+            await asyncio.sleep(0)
+            self.assertTrue(self.service.status["ringing"])
+            queue.put_nowait(idle)
+            await asyncio.sleep(0)
+            self.assertFalse(self.service.status["ringing"])
+            await asyncio.wait_for(self.service.open_named_door(), 1)
+            queue.put_nowait(alert)
+            await asyncio.sleep(0)
+
+        ring_events = [event for event in self.service.status["recent_events"] if event["type"] == "ring"]
+        self.assertEqual(len(ring_events), 1, "An idle door open erased VIP alert deduplication history")
+        self.assertFalse(self.service.status["ringing"])
+
     async def test_active_video_door_uses_video_channel(self):
         self.service.device_config.doors.append(Door(1, 1, "Front", "SB100001", 2))
         session = await self.start_successfully()

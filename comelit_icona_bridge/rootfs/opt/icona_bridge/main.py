@@ -643,13 +643,20 @@ class IconaBridgeService:
             self._record_event("video_stopped")
             await self._resume_vip()
 
-    async def _resume_vip(self) -> None:
+    async def _resume_vip(self, *, paused_listener: VipEventListener | None = None) -> None:
         if self.closing or self._connect_lock.locked():
             return
         if not (self.enable_vip_listener and self.client and self.client.connected):
             return
         try:
-            await self._start_vip_listener()
+            if (
+                paused_listener is not None
+                and self._vip is paused_listener
+                and self.client.get_channel("CTPP") is not None
+            ):
+                await paused_listener.start()
+            else:
+                await self._start_vip_listener()
         except Exception:  # noqa: BLE001
             LOG.exception("Failed to resume VIP listener")
 
@@ -700,7 +707,7 @@ class IconaBridgeService:
                         preserve_vip_events=vip is not None,
                     )
                 finally:
-                    await self._resume_vip()
+                    await self._resume_vip(paused_listener=vip)
             self._record_event("door_opened", door=door.name)
             return {"ok": True, "door": door.name, **self.status}
 
