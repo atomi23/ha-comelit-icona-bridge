@@ -13,8 +13,9 @@ from aiohttp.test_utils import TestClient, TestServer
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
 
 from main import IconaBridgeService, build_app
-from icona.exceptions import ComelitError, VideoCallError
-from icona.models import DeviceConfig
+from icona.client import IconaBridgeClient
+from icona.exceptions import ComelitError, DoorOpenError, VideoCallError
+from icona.models import DeviceConfig, Door
 from icona.video_call import VideoCallSession
 
 
@@ -38,6 +39,8 @@ class FakePanelTransport:
 
     def remove_channel(self, name):
         pass
+
+    read_response = IconaBridgeClient.read_response
 
     async def send_binary(self, channel, payload):
         raise ConnectionError("Simulated panel rejected video signaling")
@@ -90,6 +93,61 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await self.service.start_inbound("SB100001", 123)
         self.assertFalse(self.service.rtsp._ready_event.is_set())
         await self.assert_next_ring_received()
+
+    async def test_idle_door_preserves_ring_during_ctpp_drain(self):
+        self.service.device_config.doors.append(Door(1, 1, "Front", "SB100001", 1))
+        listener = self.service._vip._task
+        await asyncio.sleep(0)
+        replies = [call_frame(prefix, 123, 0) for prefix in (0x1800, 0x1820)]
+        ring = call_frame(0x18C0, 123, 1)
+        sent = []
+        drained = []
+        listener_running = []
+        read_response = self.panel.read_response
+
+        async def send_binary(channel, payload):
+            sent.append(payload)
+            if len(sent) == 3:
+                for frame in (ring, *replies):
+                    channel.response_queue.put_nowait(frame)
+
+        async def record_read(channel):
+            listener_running.append(not listener.done())
+            frame = await read_response(channel)
+            drained.append(frame)
+            return frame
+
+        with (
+            patch.object(self.panel, "send_binary", send_binary),
+            patch.object(self.panel, "read_response", record_read),
+        ):
+            result = await asyncio.wait_for(self.service.open_named_door("front"), 1)
+        await asyncio.sleep(0)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(sent), 5)
+        self.assertEqual(self.service._pending_inbound, ("SB100001", 123), "Door drain swallowed the ring")
+        self.assertEqual(drained[-2:], replies)
+        self.assertFalse(any(listener_running), "VIP and door read the shared CTPP queue concurrently")
+        self.assertTrue(result["vip_listener"])
+
+    async def test_idle_door_error_restores_vip(self):
+        self.service.device_config.doors.append(Door(1, 1, "Front", "SB100001", 1))
+        listener = self.service._vip._task
+        with self.assertRaises(DoorOpenError):
+            await self.service.open_named_door()
+        self.assertTrue(listener.done())
+        await self.assert_next_ring_received()
+
+    async def test_active_video_door_uses_video_channel(self):
+        self.service.device_config.doors.append(Door(1, 1, "Front", "SB100001", 2))
+        session = await self.start_successfully()
+        with patch.object(session, "async_open_door_on_ctpp", new_callable=AsyncMock) as open_video_door:
+            result = await self.service.open_named_door()
+        open_video_door.assert_awaited_once_with("SB0000060", "SB100001", 2)
+        self.assertTrue(result["ok"])
+        self.assertTrue(session.active)
+        self.assertIsNone(self.service._vip._task)
 
     async def test_disconnect_clears_active_video(self):
         self.service._connected = True

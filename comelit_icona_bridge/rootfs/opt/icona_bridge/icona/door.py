@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import struct
 
 from .auth import authenticate
 from .channels import Channel, ChannelType
@@ -30,6 +31,14 @@ from .protocol import (
     encode_door_init,
     encode_open_door,
 )
+from .vip_listener import (
+    ACTION_DOOR_OPENED,
+    ACTION_IDLE,
+    MIN_MSG_SIZE,
+    PREFIX_CALL_INIT,
+    PREFIX_VIDEO_EVENT,
+    PREFIX_VIP_EVENT,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +53,8 @@ async def open_door(
     client: IconaBridgeClient,
     config: DeviceConfig,
     door: Door,
+    *,
+    preserve_vip_events: bool = False,
 ) -> None:
     opened_channel = False
     try:
@@ -54,7 +65,10 @@ async def open_door(
             await client.connect()
             await authenticate(client, token)
             ctpp = await open_ctpp_channel(client, config)
-        await _open_door_on_channel(client, ctpp, config.apt_address, door)
+        await _open_door_on_channel(
+            client, ctpp, config.apt_address, door,
+            preserve_vip_events=preserve_vip_events and not opened_channel,
+        )
         extra_message = "(regular path)"
         if opened_channel is False:
             extra_message = "(fast path)"
@@ -101,7 +115,14 @@ async def open_ctpp_channel(
         raise DoorOpenError(f"Failed to open door: {e}") from e
 
 
-async def _open_door_on_channel(client: IconaBridgeClient, channel: Channel, apt_addr: str, door: Door) -> None:
+async def _open_door_on_channel(
+    client: IconaBridgeClient,
+    channel: Channel,
+    apt_addr: str,
+    door: Door,
+    *,
+    preserve_vip_events: bool,
+) -> None:
     """Regular-door open sequence on an already-initialized CTPP channel.
 
     OPEN + CONFIRM  →  door_init + drain 2 resps  →  OPEN + CONFIRM.
@@ -113,19 +134,43 @@ async def _open_door_on_channel(client: IconaBridgeClient, channel: Channel, apt
         init_open = encode_door_init(apt_addr, door.output_index, door.apt_address)
     # Phase C: Door-specific init
     await client.send_binary(channel, init_open)
-    for i in range(2):
-        try:
-            async with asyncio.timeout(DOOR_TIMEOUT):
-                resp = await client.read_response(channel)
-            _LOGGER.debug("door_init resp %d: %s", i + 1, resp.hex())
-        except TimeoutError:
-            _LOGGER.debug("door_init resp %d: timeout", i + 1)
+    deferred = []
+    try:
+        for i in range(2):
+            try:
+                async with asyncio.timeout(DOOR_TIMEOUT):
+                    resp = await client.read_response(channel)
+                    while preserve_vip_events and _is_vip_event(resp):
+                        deferred.append(resp)
+                        resp = await client.read_response(channel)
+                _LOGGER.debug("door_init resp %d: %s", i + 1, resp.hex())
+            except TimeoutError:
+                _LOGGER.debug("door_init resp %d: timeout", i + 1)
 
-    # Phase D: Open door + confirm again
-    if door.is_actuator is False:
-        await _send_open_and_confirm(client, channel, apt_addr, door)
-    else:
-        await _send_open_and_confirm_for_actuator(client, channel, apt_addr, door)
+        # Phase D: Open door + confirm again
+        if door.is_actuator is False:
+            await _send_open_and_confirm(client, channel, apt_addr, door)
+        else:
+            await _send_open_and_confirm_for_actuator(client, channel, apt_addr, door)
+    finally:
+        if deferred:
+            queue = channel.response_queue
+            # Deferred events precede any newer frames still in the queue.
+            deferred.extend(queue.get_nowait() for _ in range(queue.qsize()))
+            for frame in deferred:
+                queue.put_nowait(frame)
+
+
+def _is_vip_event(frame: bytes) -> bool:
+    if len(frame) < MIN_MSG_SIZE:
+        return False
+    prefix = struct.unpack_from("<H", frame)[0]
+    action = struct.unpack_from(">H", frame, 6)[0]
+    return (
+        prefix == PREFIX_CALL_INIT
+        or (prefix == PREFIX_VIP_EVENT and action != ACTION_DOOR_OPENED)
+        or (prefix == PREFIX_VIDEO_EVENT and action == ACTION_IDLE)
+    )
 
 
 async def _send_open_and_confirm(
