@@ -306,6 +306,93 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_stale_timeout_does_not_clobber_new_session(self):
         await self.check_stale_callback("_on_timeout")
 
+    async def test_queued_outbound_start_retires_failed_renewal(self):
+        await self.check_queued_start_after_failed_renewal(inbound=False)
+
+    async def test_queued_inbound_start_retires_failed_renewal(self):
+        await self.check_queued_start_after_failed_renewal(inbound=True)
+
+    async def check_queued_start_after_failed_renewal(self, *, inbound):
+        self.service._connected = True
+        self.service.device_config.doors.append(Door(1, 1, "Front", "SB100001", 2))
+        old = await self.start_successfully()
+        receiver = SimpleNamespace(stop=AsyncMock(), udp_media_packet_count=0, tcp_media_packet_count=0)
+        old._rtp_receiver = receiver
+        replacement_channel = object()
+        channels = {"RTPC": object()}
+        renewal_started, fail_renewal = asyncio.Event(), asyncio.Event()
+        door_waiting, start_waiting, callback_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        acquire_ctpp = old._ctpp_lock.acquire
+        acquire_session = self.service._session_lock.acquire
+        finish_session = self.service._finish_session
+        cleanup_before_allocation = None
+
+        async def renew(*args, **kwargs):
+            renewal_started.set()
+            await fail_renewal.wait()
+            raise TimeoutError("Simulated call renewal timeout")
+
+        async def acquire_ctpp_for_door():
+            if old._ctpp_lock.locked():
+                door_waiting.set()
+            return await acquire_ctpp()
+
+        async def acquire_session_for_start():
+            if self.service._session_lock.locked():
+                start_waiting.set()
+            return await acquire_session()
+
+        async def finish(session):
+            await finish_session(session)
+            callback_done.set()
+
+        async def start_replacement(session, *args, **kwargs):
+            nonlocal cleanup_before_allocation
+            cleanup_before_allocation = (receiver.stop.await_count, "RTPC" not in channels)
+            channels["RTPC"] = replacement_channel
+            session._active = True
+
+        async with TestClient(TestServer(build_app(self.service))) as api, asyncio.timeout(2):
+            with (
+                patch.object(old, "_inline_reestablish", renew),
+                patch.object(old._ctpp_lock, "acquire", acquire_ctpp_for_door),
+                patch.object(self.service._session_lock, "acquire", acquire_session_for_start),
+                patch.object(self.service, "_finish_session", finish),
+                patch.object(self.panel, "send_binary", new_callable=AsyncMock),
+                patch.object(self.panel, "remove_channel", side_effect=lambda name: channels.pop(name, None)),
+                patch.object(VideoCallSession, "start_inbound" if inbound else "start", start_replacement),
+            ):
+                ctpp = self.panel.ctpp
+                old._ctpp_task = asyncio.create_task(
+                    old._ctpp_monitor_loop(self.panel, ctpp, "SB0000060", "SB100001", 0, 1, 1)
+                )
+                ctpp.response_queue.put_nowait(call_frame(0x1840, 123, 3))
+                async with asyncio.TaskGroup() as tasks:
+                    await renewal_started.wait()
+                    door = tasks.create_task(api.post("/door"))
+                    await door_waiting.wait()
+                    start = tasks.create_task(
+                        self.service.start_inbound("SB100001", 456) if inbound else api.post("/start")
+                    )
+                    await start_waiting.wait()
+                    fail_renewal.set()
+                    await callback_done.wait()
+
+                async with door.result() as response:
+                    self.assertEqual(response.status, 200)
+                if inbound:
+                    self.assertTrue(start.result()["ok"])
+                else:
+                    async with start.result() as response:
+                        self.assertEqual(response.status, 200)
+
+        self.assertEqual(cleanup_before_allocation, (1, True), "Old receiver and channel were not retired before start")
+        receiver.stop.assert_awaited_once()
+        self.assertIsNot(self.service.session, old)
+        self.assertTrue(self.service.session.active)
+        self.assertIs(channels.get("RTPC"), replacement_channel)
+        self.assertIsNone(self.service._vip._task, "VIP stole CTPP from the newer session")
+
     async def check_stale_callback(self, name):
         old = await self.start_successfully()
         callback = getattr(old, name)

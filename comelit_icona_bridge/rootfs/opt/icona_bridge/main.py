@@ -464,6 +464,7 @@ class IconaBridgeService:
                     ctpp.response_queue.get_nowait()
                 except Exception:
                     break
+        await self._retire_inactive_session_locked()
         session = VideoCallSession(
             client,
             self.device_config,
@@ -513,6 +514,7 @@ class IconaBridgeService:
             await self.ensure_rtsp()
             if self._vip is not None:
                 await self._vip.stop_task()
+            await self._retire_inactive_session_locked()
             renewal = (self._ctpp_init_ts + 0x01010000) & 0xFFFFFFFF
             session = VideoCallSession(
                 client,
@@ -632,6 +634,13 @@ class IconaBridgeService:
         self._preview_session_id = None
         self._session_ring = None
         return session
+
+    async def _retire_inactive_session_locked(self) -> None:
+        session = self.session
+        if session is not None and not session.active:
+            self._detach_session()
+            await session.stop()
+            self._record_event("video_stopped")
 
     async def _finish_session(self, session: VideoCallSession) -> None:
         async with self._session_lock:
