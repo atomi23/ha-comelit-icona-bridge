@@ -485,6 +485,35 @@ class IconaBridgeClient:
         """
         return await channel.response_queue.get()
 
+    async def read_control_response(self, channel: Channel) -> bytes:
+        """Like read_response(), but fail fast once the TCP connection is lost.
+
+        Frames queued before the loss are still returned first, in order. Kept
+        separate from read_response() so per-packet media reads don't pay for
+        the extra waiters.
+        """
+        queue = channel.response_queue
+        if not queue.empty():
+            return queue.get_nowait()
+        lost = self._connection_lost
+        if lost.is_set() or not self._connected:
+            raise ConnectionComelitError(f"Connection lost while reading {channel.name}")
+        frame = asyncio.ensure_future(queue.get())
+        dropped = asyncio.ensure_future(lost.wait())
+        try:
+            await asyncio.wait({frame, dropped}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            # Cancelled (e.g. caller timeout) after the getter already took a frame.
+            if frame.done() and not frame.cancelled():
+                _requeue_first(queue, frame.result())
+            raise
+        finally:
+            frame.cancel()
+            dropped.cancel()
+        if frame.done() and not frame.cancelled():
+            return frame.result()
+        raise ConnectionComelitError(f"Connection lost while reading {channel.name}")
+
     def register_placeholder_channel(self, name: str) -> Channel:
         """Register a placeholder for a device-initiated channel open.
 
@@ -532,3 +561,10 @@ class IconaBridgeClient:
     def set_push_callback(self, callback: Callable[[dict[str, Any]], None] | None) -> None:
         """Set a callback for push notifications (unsolicited JSON messages)."""
         self._push_callback = callback
+
+
+def _requeue_first(queue: asyncio.Queue[bytes], frame: bytes) -> None:
+    """Put *frame* back ahead of any frames queued after it."""
+    pending = [frame, *(queue.get_nowait() for _ in range(queue.qsize()))]
+    for item in pending:
+        queue.put_nowait(item)
