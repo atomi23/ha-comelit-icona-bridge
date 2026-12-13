@@ -26,10 +26,11 @@ def call_frame(prefix, timestamp, action):
 class FakePanelTransport:
     """Shared CTPP queue with a panel that rejects video signaling."""
 
-    connected = True
+    connected = _connected = True
 
     def __init__(self):
-        self.ctpp = SimpleNamespace(response_queue=asyncio.Queue(), server_channel_id=1)
+        self.ctpp = SimpleNamespace(name="CTPP", response_queue=asyncio.Queue(), server_channel_id=1)
+        self._connection_lost = asyncio.Event()
 
     def get_channel(self, name):
         return self.ctpp if name in ("CTPP", "CSPB") else None
@@ -41,6 +42,7 @@ class FakePanelTransport:
         pass
 
     read_response = IconaBridgeClient.read_response
+    read_control_response = IconaBridgeClient.read_control_response
 
     async def send_binary(self, channel, payload):
         raise ConnectionError("Simulated panel rejected video signaling")
@@ -103,7 +105,7 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
         sent = []
         drained = []
         listener_running = []
-        read_response = self.panel.read_response
+        read_response = self.panel.read_control_response
 
         async def send_binary(channel, payload):
             sent.append(payload)
@@ -119,7 +121,7 @@ class VipVideoRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(self.panel, "send_binary", send_binary),
-            patch.object(self.panel, "read_response", record_read),
+            patch.object(self.panel, "read_control_response", record_read),
         ):
             result = await asyncio.wait_for(self.service.open_named_door("front"), 1)
         await asyncio.sleep(0)

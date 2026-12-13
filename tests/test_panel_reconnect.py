@@ -8,10 +8,50 @@ from aiohttp.test_utils import TestClient, TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
 
+from icona.channels import Channel, ChannelType
 from icona.client import IconaBridgeClient
-from icona.models import DeviceConfig
-from icona.protocol import encode_call_init, encode_header
+from icona.exceptions import ConnectionComelitError
+from icona.models import DeviceConfig, Door
+from icona.protocol import (
+    HEADER_SIZE,
+    encode_call_init,
+    encode_door_init,
+    encode_header,
+)
 from main import IconaBridgeService, build_app
+
+
+class ReadControlResponseTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.client = IconaBridgeClient("fake-panel", 1)
+        self.client._connected = True
+        self.channel = Channel(name="CTPP", channel_type=ChannelType.CTPP, request_id=0)
+        self.queue = self.channel.response_queue
+
+    async def test_frames_queued_before_loss_are_read_first(self):
+        self.queue.put_nowait(b"first")
+        self.client._connection_lost.set()
+        self.assertEqual(await self.client.read_control_response(self.channel), b"first")
+        with self.assertRaises(ConnectionComelitError):
+            await self.client.read_control_response(self.channel)
+
+    async def test_waiting_read_fails_when_connection_drops(self):
+        read = asyncio.create_task(self.client.read_control_response(self.channel))
+        await asyncio.sleep(0)
+        self.client._connection_lost.set()
+        with self.assertRaises(ConnectionComelitError):
+            await asyncio.wait_for(read, timeout=1)
+
+    async def test_cancelled_read_keeps_frame_order(self):
+        read = asyncio.create_task(self.client.read_control_response(self.channel))
+        await asyncio.sleep(0)
+        self.queue.put_nowait(b"first")
+        self.queue.put_nowait(b"second")
+        await asyncio.sleep(0)  # the getter takes "first" before the read resumes
+        read.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await read
+        self.assertEqual([self.queue.get_nowait() for _ in range(self.queue.qsize())], [b"first", b"second"])
 
 
 class PanelReconnectTests(unittest.IsolatedAsyncioTestCase):
@@ -140,6 +180,75 @@ class PanelReconnectTests(unittest.IsolatedAsyncioTestCase):
                     (status["ringing"], status["pending_inbound"]),
                     (False, False),
                 )
+
+    async def open_idle_door_with_panel(self, *, panel_replies: bool):
+        ctpp_id = 1
+        door = Door(1, 1, "Front", "SB100001", 1)
+        door_init = encode_door_init("SB000006", door.output_index, door.apt_address)
+        connections = asyncio.Queue()
+        door_init_seen = asyncio.Event()
+
+        async def close_panel(writer):
+            writer.close()
+            await writer.wait_closed()
+
+        async def serve_panel(reader, writer):
+            # Consume the door-init write, then reply twice or drop TCP before either reply.
+            while True:
+                header = await reader.readexactly(HEADER_SIZE)
+                body = await reader.readexactly(int.from_bytes(header[2:4], "little"))
+                if body != door_init or door_init_seen.is_set():
+                    continue
+                door_init_seen.set()
+                if not panel_replies:
+                    await close_panel(writer)
+                    return
+                for prefix in (0x1800, 0x1820):
+                    reply = prefix.to_bytes(2, "little") + bytes(18)
+                    writer.write(encode_header(len(reply), ctpp_id) + reply)
+                await writer.drain()
+
+        def accept_panel(reader, writer):
+            self.addAsyncCleanup(close_panel, writer)
+            task = asyncio.create_task(serve_panel(reader, writer))
+            self.addAsyncCleanup(asyncio.gather, task, return_exceptions=True)
+            connections.put_nowait(writer)
+
+        async def get_device_config(client):
+            ctpp = client.register_placeholder_channel("CTPP")
+            ctpp.server_channel_id = ctpp_id
+            ctpp.is_open = True
+            return DeviceConfig(apt_address="SB000006", caller_address="SB100001", doors=[door])
+
+        server = await self.enterAsyncContext(await asyncio.start_server(accept_panel, "127.0.0.1", 0))
+        service = IconaBridgeService({
+            "host": "127.0.0.1",
+            "port": server.sockets[0].getsockname()[1],
+            "token": "0" * 32,
+            "auto_start_on_ring": False,
+        })
+        self.addAsyncCleanup(service.shutdown)
+        api = await self.enterAsyncContext(TestClient(TestServer(build_app(service))))
+
+        with patch("main.authenticate"), patch("main.get_device_config", get_device_config):
+            await service.connect()
+            await asyncio.wait_for(connections.get(), timeout=3)
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            async with asyncio.timeout(10), api.post("/door") as response:
+                body = await response.json()
+            elapsed = loop.time() - started
+        self.assertTrue(door_init_seen.is_set())
+        return service, response.status, body, elapsed
+
+    async def test_idle_door_fails_fast_when_panel_drops_before_replies(self):
+        for panel_replies, expected_status, expected_connected in ((True, 200, True), (False, 500, False)):
+            with self.subTest(panel_replies=panel_replies):
+                service, status, body, elapsed = await self.open_idle_door_with_panel(panel_replies=panel_replies)
+                self.assertEqual(status, expected_status)
+                self.assertEqual(body["connected"], expected_connected)
+                self.assertLess(elapsed, 1.0, "door kept waiting for replies on a dead socket")
+                self.assertFalse(service._session_lock.locked())
 
     async def test_forced_drop_after_start_timeout_clears_live_ring_after_reconnect(self):
         ctpp_id = 1

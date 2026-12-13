@@ -139,10 +139,10 @@ async def _open_door_on_channel(
         for i in range(2):
             try:
                 async with asyncio.timeout(DOOR_TIMEOUT):
-                    resp = await client.read_response(channel)
+                    resp = await client.read_control_response(channel)
                     while preserve_vip_events and _is_vip_event(resp):
                         deferred.append(resp)
-                        resp = await client.read_response(channel)
+                        resp = await client.read_control_response(channel)
                 _LOGGER.debug("door_init resp %d: %s", i + 1, resp.hex())
             except TimeoutError:
                 _LOGGER.debug("door_init resp %d: timeout", i + 1)
