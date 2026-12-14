@@ -9,6 +9,7 @@ channel UDPM to open") and the request failed with a bare
 import asyncio
 import logging
 from pathlib import Path
+import struct
 import sys
 import time
 from types import SimpleNamespace
@@ -23,7 +24,20 @@ from icona.channels import Channel, ChannelType
 from icona.client import IconaBridgeClient
 from icona.exceptions import ConnectionComelitError, ProtocolError, VideoCallError
 from icona.models import DeviceConfig
-from icona.protocol import HEADER_SIZE, decode_header, decode_json_body, encode_channel_open_response
+from icona.protocol import (
+    ACTION_CODEC_NEG,
+    ACTION_RTPC_LINK,
+    ACTION_VIDEO_CONFIG,
+    HEADER_SIZE,
+    decode_header,
+    decode_json_body,
+    encode_call_accepted,
+    encode_call_response_ack,
+    encode_channel_open,
+    encode_channel_open_response,
+    encode_header,
+    encode_rtpc_link,
+)
 from icona.video_call import VIDEO_READY_TIMEOUT, VIDEO_RESPONSE_TIMEOUT, VideoCallSession
 import main
 from main import IconaBridgeService, build_app
@@ -349,6 +363,119 @@ class VideoStartRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 500)
         self.assertEqual(body["error"], "video_call_failed: Timeout waiting for channel RTPC to open")
         self.assertEqual(body["last_error"], body["error"])
+
+
+class DeviceRtpcStartTests(unittest.IsolatedAsyncioTestCase):
+    async def start_with_panel(self, *, drop_first_connection, response_timeout):
+        apt = "SB000006"
+        entrance = "SB100001"
+        ctpp_id = 1
+        connections = []
+        config_times = []
+        panel_tasks = []
+        loop = asyncio.get_running_loop()
+
+        async def panel_session(reader, writer, attempt):
+            async def read_frame():
+                length, request_id = decode_header(await reader.readexactly(HEADER_SIZE))
+                return request_id, await reader.readexactly(length)
+
+            async def answer_open(name, channel_id):
+                request_id, payload = await read_frame()
+                self.assertEqual(request_id, 0)
+                self.assertEqual(payload[8:12], name)
+                writer.write(encode_channel_open_response(channel_id))
+                await writer.drain()
+
+            async def read_ctpp(action=None):
+                request_id, payload = await read_frame()
+                self.assertEqual(request_id, ctpp_id)
+                if action is not None:
+                    self.assertEqual(struct.unpack_from(">H", payload, 6)[0], action)
+
+            def send_ctpp(payload):
+                writer.write(encode_header(len(payload), ctpp_id) + payload)
+
+            async with asyncio.timeout(3):
+                await answer_open(b"CTPP", ctpp_id)
+                await answer_open(b"CSPB", 2)
+                await read_ctpp()  # CTPP init
+                ack = encode_call_response_ack(entrance, apt, 123)
+                send_ctpp(ack)
+                send_ctpp(ack)
+                await read_ctpp()  # init ACK pair
+                await read_ctpp()
+                await read_ctpp()  # call init
+                await answer_open(b"UDPM", 3)
+                send_ctpp(ack)
+                await read_ctpp(ACTION_CODEC_NEG)
+                send_ctpp(encode_call_accepted(entrance, apt, 123))
+                await read_ctpp()  # call accepted ACK
+                await answer_open(b"RTPC", 4)
+                await answer_open(b"RTPC", 5)
+                await read_ctpp(ACTION_RTPC_LINK)
+                await read_ctpp(ACTION_VIDEO_CONFIG)
+                config_times.append(loop.time())
+
+                if drop_first_connection and attempt == 1:
+                    writer.close()
+                    await writer.wait_closed()
+                elif drop_first_connection:
+                    writer.write(encode_channel_open("RTPC", ChannelType.UAUT, 1, 6, trailing_byte=1))
+                    send_ctpp(encode_rtpc_link(entrance, apt, 6, 123))
+                    await writer.drain()
+
+        async def close_panel(writer):
+            writer.close()
+            await writer.wait_closed()
+
+        def accept_panel(reader, writer):
+            connections.append(loop.time())
+            self.addAsyncCleanup(close_panel, writer)
+            panel_tasks.append(asyncio.create_task(panel_session(reader, writer, len(connections))))
+
+        server = await self.enterAsyncContext(await asyncio.start_server(accept_panel, "127.0.0.1", 0))
+        svc = IconaBridgeService({
+            "host": "127.0.0.1", "port": server.sockets[0].getsockname()[1], "token": "0" * 32,
+            "bind_host": "127.0.0.1", "rtsp_port": 0, "enable_vip_listener": False,
+            "video_response_timeout": response_timeout, "video_ready_timeout": 0.01,
+        })
+        self.addAsyncCleanup(svc.shutdown)
+        api = await self.enterAsyncContext(TestClient(TestServer(build_app(svc))))
+
+        with (
+            patch("main.authenticate", new_callable=AsyncMock),
+            patch("main.get_device_config", new_callable=AsyncMock,
+                  return_value=DeviceConfig(apt_address=apt, caller_address=entrance)),
+        ):
+            async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT + 3):
+                async with api.post("/start") as response:
+                    body = await response.json()
+                    finished = loop.time()
+                await asyncio.gather(*panel_tasks)
+        return response.status, body, connections, config_times, finished
+
+    async def test_retries_promptly_when_panel_closes_after_video_config(self):
+        status, body, connections, config_times, _ = await self.start_with_panel(
+            drop_first_connection=True, response_timeout=VIDEO_RESPONSE_TIMEOUT,
+        )
+        self.assertEqual(status, 200, body.get("error"))
+        self.assertTrue(body["ok"])
+        self.assertEqual(len(connections), 2)
+        self.assertEqual(len(config_times), 2)
+        self.assertLess(connections[1] - config_times[0], VIDEO_RESPONSE_TIMEOUT / 2)
+
+    async def test_waits_for_device_rtpc_timeout_when_panel_keeps_socket_open(self):
+        timeout = 0.2
+        status, body, connections, config_times, finished = await self.start_with_panel(
+            drop_first_connection=False, response_timeout=timeout,
+        )
+        self.assertEqual(status, 500)
+        self.assertEqual(body["error"], "video_call_failed: video_rtpc_not_received")
+        self.assertTrue(body["connected"])
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(len(config_times), 1)
+        self.assertGreaterEqual(finished - config_times[0], timeout * 0.9)
 
 
 if __name__ == "__main__":
