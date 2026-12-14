@@ -459,7 +459,7 @@ class VideoCallSession:
 
             # Wait for device to open its own RTPC channel
             try:
-                await asyncio.wait_for(device_rtpc.open_event.wait(), timeout=self._response_timeout)
+                await client.wait_for_channel_open(device_rtpc, timeout=self._response_timeout)
                 _LOGGER.debug("Device opened RTPC: 0x%04X", device_rtpc.server_channel_id)
             except TimeoutError:
                 _LOGGER.warning("Device RTPC channel not received within timeout")

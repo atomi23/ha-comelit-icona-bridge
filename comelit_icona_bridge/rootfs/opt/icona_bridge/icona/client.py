@@ -389,6 +389,12 @@ class IconaBridgeClient:
         return channel
 
     async def _wait_open_or_lost(self, channel: Channel) -> None:
+        try:
+            await self.wait_for_channel_open(channel, timeout=READ_TIMEOUT)
+        except TimeoutError:
+            raise ProtocolError(f"Timeout waiting for channel {channel.name} to open") from None
+
+    async def wait_for_channel_open(self, channel: Channel, *, timeout: float) -> None:
         """Wait until *channel* opens; fail fast if the connection is lost."""
         lost = self._connection_lost
         if lost.is_set() or not self._connected:
@@ -396,7 +402,7 @@ class IconaBridgeClient:
         opened = asyncio.ensure_future(channel.open_event.wait())
         dropped = asyncio.ensure_future(lost.wait())
         try:
-            await asyncio.wait({opened, dropped}, timeout=READ_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({opened, dropped}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for waiter in (opened, dropped):
                 waiter.cancel()
@@ -404,7 +410,7 @@ class IconaBridgeClient:
             return
         if lost.is_set():
             raise ConnectionComelitError(f"Connection lost while opening channel {channel.name}")
-        raise ProtocolError(f"Timeout waiting for channel {channel.name} to open")
+        raise TimeoutError
 
     async def close_channel(self, name: str) -> None:
         """Close a named channel.
