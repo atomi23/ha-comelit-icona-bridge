@@ -18,6 +18,12 @@ Die [API- und RTSP-URLs lassen sich nachträglich ändern](installation.md#bridg
 | `binary_sensor.*_icona_verbindung` | `/status.connected` |
 | `event.*_klingel` | Klingeln / angenommen / Tür / Video |
 
+### Klingelereignisse pausieren
+
+Wenn du `event.*_klingel` in Home Assistant deaktivierst, fragt die Integration `GET /events` nicht mehr ab. Nach dem Wiederaktivieren dient die erste erfolgreiche Abfrage als Ausgangspunkt. Die Entität meldet **nur neue Ereignisse ab diesem Zeitpunkt**. Sie holt weder Ereignisse aus der Pause noch solche zwischen dem Wiederaktivieren und dieser ersten Abfrage nach.
+
+Die aktivierten Binärsensoren fragen unabhängig davon weiter `GET /status` ab. Sie zeigen auch während der Pause an, ob es gerade klingelt und ob die Sprechanlage verbunden ist.
+
 ### Verfügbarkeit der Binärsensoren
 
 Schlägt die Abfrage von `GET /status` fehl, werden beide Binärsensoren als nicht verfügbar (`unavailable`) angezeigt, nicht als aus (`off`). Das gilt, wenn die Bridge nicht erreichbar ist, der HTTP-Statuscode nicht 200 ist oder die Antwort ungültig ist (z. B. wenn `connected` oder `ringing` fehlt oder kein boolescher Wert ist).

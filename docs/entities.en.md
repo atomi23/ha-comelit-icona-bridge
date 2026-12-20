@@ -18,6 +18,12 @@ You can [change the API and RTSP URLs](installation.en.md#change-bridge-urls) wi
 | `binary_sensor.*_icona_verbindung` | `/status.connected` |
 | `event.*_klingel` | ring / answered / door / video |
 
+### Pausing doorbell events
+
+Disabling `event.*_klingel` in Home Assistant stops the integration from polling `GET /events`. The first successful poll after you re-enable the entity sets the baseline. The entity reports **only new events after that poll**. It does not replay events from the pause or from the interval between re-enabling the entity and that first successful poll.
+
+Enabled binary sensors continue polling `GET /status` independently. Even during the pause, they show whether the doorbell is currently ringing and whether the panel is connected.
+
 ### Binary sensor availability
 
 If a `GET /status` poll fails, both binary sensors show `unavailable`, not `off`. This happens when the bridge is unreachable, the HTTP status code is not 200, or the response is invalid (for example, if `connected` or `ringing` is missing or is not a boolean).
