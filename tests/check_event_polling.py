@@ -73,6 +73,14 @@ async def check(config_dir: Path) -> None:
             await measure("enabled")
             assert hass.states.get(entity_id).attributes["seq"] == 2
 
+            rings.append({"type": "ring", "seq": 3})
+            renamed = "event.renamed_doorbell"
+            registry.async_update_entity(entity_id, new_entity_id=renamed)
+            await hass.async_block_till_done()
+            entity_id = renamed
+            await asyncio.sleep(2.5)
+            assert hass.states.get(entity_id).attributes["seq"] == 3
+
             registry.async_update_entity(
                 entity_id, disabled_by=er.RegistryEntryDisabler.USER
             )
@@ -86,17 +94,17 @@ async def check(config_dir: Path) -> None:
             print(f"disabled setup: {counts['disabled setup']} GET /events", flush=True)
             await measure("disabled after reload")
 
-            rings.append({"type": "ring", "seq": 3})
+            rings.append({"type": "ring", "seq": 4})
             registry.async_update_entity(entity_id, disabled_by=None)
             async with asyncio.timeout(45):
                 while hass.states.get(entity_id) is None:
                     await asyncio.sleep(0.1)
             await hass.async_block_till_done()
             await measure("re-enabled")
-            assert hass.states.get(entity_id).attributes.get("seq") != 3
-            rings.append({"type": "ring", "seq": 4})
+            assert hass.states.get(entity_id).attributes.get("seq") != 4
+            rings.append({"type": "ring", "seq": 5})
             await asyncio.sleep(2.5)
-            assert hass.states.get(entity_id).attributes["seq"] == 4
+            assert hass.states.get(entity_id).attributes["seq"] == 5
             assert await hass.config_entries.async_unload(entry_id)
             await measure("unloaded")
             assert counts == {
