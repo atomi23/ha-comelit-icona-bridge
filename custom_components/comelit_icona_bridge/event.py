@@ -26,18 +26,16 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the doorbell event entity."""
-    entity = IconaDoorbellEvent(entry)
-    async_add_entities([entity])
+    async_add_entities([IconaDoorbellEvent(entry)])
 
-    session = async_get_clientsession(hass)
-    api = entry.data[CONF_API_URL].rstrip("/")
+
+def _async_start_polling(entity: IconaDoorbellEvent, api: str) -> None:
+    session = async_get_clientsession(entity.hass)
+    active = True
     poll_lock = asyncio.Lock()
-    last_generation: str | None = None
-    last_seen: int | float | None = None
 
     async def _poll(_now=None) -> None:
-        nonlocal last_generation, last_seen
-        if poll_lock.locked():
+        if not active or poll_lock.locked():
             return
         async with poll_lock:
             try:
@@ -47,29 +45,19 @@ async def async_setup_entry(
                     payload = await resp.json()
             except Exception:  # noqa: BLE001
                 return
-        events = payload.get("events") or []
-        generation = payload.get("generation")
-        if generation is None:
-            positions = (float(evt.get("ts") or 0) for evt in events)
-        else:
-            positions = (evt["seq"] for evt in events)
-        if last_seen is None or (generation is None) != (last_generation is None):
-            last_generation = generation
-            last_seen = max(positions, default=0)
+        if not active:
             return
-        if generation != last_generation:
-            last_generation = generation
-            last_seen = 0
-        for evt, position in zip(events, positions):
-            if position <= last_seen:
-                continue
-            last_seen = position
-            etype = str(evt.get("type") or "unknown")
-            if etype in ("ring", "missed_call", "door_opened", "answered", "video_started", "video_stopped"):
-                entity._trigger(etype, evt)
+        entity._process_events(payload)
 
-    entry.async_on_unload(async_track_time_interval(hass, _poll, POLL))
-    await _poll()
+    cancel = async_track_time_interval(entity.hass, _poll, POLL)
+
+    def stop() -> None:
+        nonlocal active
+        active = False
+        cancel()
+
+    entity.async_on_remove(stop)
+    entity.hass.async_create_task(_poll())
 
 
 class IconaDoorbellEvent(EventEntity):
@@ -88,6 +76,10 @@ class IconaDoorbellEvent(EventEntity):
     _attr_unique_id = "comelit_icona_bridge_doorbell"
 
     def __init__(self, entry: ConfigEntry) -> None:
+        # HA reuses this instance on rename, but creates a new one on entry reload.
+        self._last_generation: str | None = None
+        self._last_seen: int | float | None = None
+        self._api = entry.data[CONF_API_URL].rstrip("/")
         self.entity_id = "event.comelit_icona_bridge_klingel"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
@@ -95,6 +87,32 @@ class IconaDoorbellEvent(EventEntity):
             "manufacturer": "Comelit",
             "model": MODEL,
         }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        _async_start_polling(self, self._api)
+
+    def _process_events(self, payload: dict) -> None:
+        events = payload.get("events") or []
+        generation = payload.get("generation")
+        if generation is None:
+            positions = (float(evt.get("ts") or 0) for evt in events)
+        else:
+            positions = (evt["seq"] for evt in events)
+        if self._last_seen is None or (generation is None) != (self._last_generation is None):
+            self._last_generation = generation
+            self._last_seen = max(positions, default=0)
+            return
+        if generation != self._last_generation:
+            self._last_generation = generation
+            self._last_seen = 0
+        for evt, position in zip(events, positions):
+            if position <= self._last_seen:
+                continue
+            self._last_seen = position
+            etype = str(evt.get("type") or "unknown")
+            if etype in ("ring", "missed_call", "door_opened", "answered", "video_started", "video_stopped"):
+                self._trigger(etype, evt)
 
     def _trigger(self, event_type: str, data: dict) -> None:
         self._trigger_event(event_type, data)

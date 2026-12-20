@@ -16,7 +16,10 @@ from homeassistant.const import __version__
 from homeassistant.core import HomeAssistant
 
 from custom_components.comelit_icona_bridge.const import CONF_API_URL
-from custom_components.comelit_icona_bridge.event import IconaDoorbellEvent, async_setup_entry
+from custom_components.comelit_icona_bridge.event import (
+    IconaDoorbellEvent,
+    async_setup_entry,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comelit_icona_bridge/rootfs/opt/icona_bridge"))
 
@@ -38,10 +41,12 @@ async def check_clock_jump(hass: HomeAssistant) -> None:
         async with TestServer(bridge.build_app(service)) as server:
             entry = SimpleNamespace(
                 entry_id="test-clock-jump", data={CONF_API_URL: str(server.make_url(""))},
-                async_on_unload=lambda _cancel: None,
             )
             await async_setup_entry(hass, entry, entities.extend)
             (entity,) = entities
+            entity.hass = hass
+            await entity.async_added_to_hass()
+            await hass.async_block_till_done()
             assert entity.state is None, "Replayed the buffered ts=1000 ring on setup"
             poll = track.call_args.args[1]
             ring(service, 900, 2)
@@ -85,7 +90,6 @@ async def check(config_dir: Path) -> None:
     port = runner.addresses[0][1]
     entry = SimpleNamespace(
         entry_id="test", data={CONF_API_URL: f"http://127.0.0.1:{port}"},
-        async_on_unload=lambda _cancel: None,
     )
     try:
         if await async_from_config_dict({"homeassistant": {}}, hass) is None:
@@ -106,6 +110,9 @@ async def check(config_dir: Path) -> None:
                 await async_setup_entry(hass, entry, entities.extend)
                 (entity,) = entities
                 assert isinstance(entity, IconaDoorbellEvent)
+                entity.hass = hass
+                await entity.async_added_to_hass()
+                await hass.async_block_till_done()
                 assert entity.state is None, f"{label}: replayed an old ring on setup"
                 poll = track.call_args.args[1]
                 if status == 500:
