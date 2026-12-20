@@ -46,6 +46,7 @@ async def check_clock_jump(hass: HomeAssistant) -> None:
             (entity,) = entities
             entity.hass = hass
             await entity.async_added_to_hass()
+            await hass.async_block_till_done()
             assert entity.state is None, "Replayed the buffered ts=1000 ring on setup"
             poll = track.call_args.args[1]
             ring(service, 900, 2)
@@ -111,6 +112,7 @@ async def check(config_dir: Path) -> None:
                 assert isinstance(entity, IconaDoorbellEvent)
                 entity.hass = hass
                 await entity.async_added_to_hass()
+                await hass.async_block_till_done()
                 assert entity.state is None, f"{label}: replayed an old ring on setup"
                 poll = track.call_args.args[1]
                 if status == 500:

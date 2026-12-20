@@ -29,7 +29,7 @@ async def async_setup_entry(
     async_add_entities([IconaDoorbellEvent(entry)])
 
 
-async def _async_start_polling(entity: IconaDoorbellEvent, api: str) -> None:
+def _async_start_polling(entity: IconaDoorbellEvent, api: str) -> None:
     session = async_get_clientsession(entity.hass)
     active = True
     poll_lock = asyncio.Lock()
@@ -79,7 +79,7 @@ async def _async_start_polling(entity: IconaDoorbellEvent, api: str) -> None:
         cancel()
 
     entity.async_on_remove(stop)
-    await _poll()
+    entity.hass.async_create_task(_poll())
 
 
 class IconaDoorbellEvent(EventEntity):
@@ -109,7 +109,7 @@ class IconaDoorbellEvent(EventEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        await _async_start_polling(self, self._api)
+        _async_start_polling(self, self._api)
 
     def _trigger(self, event_type: str, data: dict) -> None:
         self._trigger_event(event_type, data)
